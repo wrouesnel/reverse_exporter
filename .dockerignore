@@ -1,0 +1,8 @@
+# Keep .git: the build uses `git describe` to stamp the version.
+/bin/
+/release/
+/.coverage/
+/.cover.out
+/.junit/
+/.bin/
+/reverse_exporter

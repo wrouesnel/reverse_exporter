@@ -12,7 +12,7 @@ reverse_exporters:
 - path: /secret-metrics
   auth:
     basic_auth:
-      - user: will
+      - username: will
         password: password
   exporters:
     http:
@@ -33,7 +33,7 @@ reverse_exporters:
     - name: dynamic_metrics
       command: ./scripted_metrics.sh
       args: ["arg1", "arg2"]
-    exec-cached:
+    exec_cached:
     - name: periodic_dynamic_metrics
       command: ./slow_scripted_metrics.sh
       args: []

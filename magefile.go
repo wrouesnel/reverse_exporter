@@ -6,11 +6,15 @@
 package main
 
 import (
+	"archive/tar"
+	"archive/zip"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
+	"io"
+	"io/fs"
 	"math/bits"
 	"os"
 	"os/exec"
@@ -22,10 +26,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"gopkg.in/yaml.v3"
-
-	archiver "github.com/mholt/archiver"
 
 	"github.com/magefile/mage/mg"
 	"github.com/magefile/mage/sh"
@@ -339,6 +339,11 @@ func init() {
 	goDirs = func() []string {
 		resultMap := make(map[string]struct{})
 		for _, path := range goSrc {
+			// The root holds only build-tagged mage files, which golangci-lint
+			// can't typecheck alongside the module's packages.
+			if filepath.Dir(path) == curDir {
+				continue
+			}
 			absDir, err := filepath.Abs(filepath.Dir(path))
 			if err != nil {
 				panic(err)
@@ -367,7 +372,7 @@ func init() {
 	goCmds = func() []string {
 		results := []string{}
 
-		finfos, err := ioutil.ReadDir(cmdDir)
+		finfos, err := os.ReadDir(cmdDir)
 		if err != nil {
 			panic(err)
 		}
@@ -434,11 +439,33 @@ func Tools() (err error) {
 		}
 	}()
 
-	toolBuild := func(toolType string, tools ...string) error {
+	toolBuild := func(toolType string, tools ...[]string) error {
 		toolTargets := []interface{}{}
 		for _, toolImport := range tools {
-			localToolImport := toolImport
-			f := func() error { return sh.Run("go", "install", "-v", localToolImport) }
+			binName := toolImport[0]
+			localToolImport := toolImport[1]
+
+			// A stamp beside the binary records the import it was built from, so
+			// changing a tool's pinned version rebuilds it.
+			stamp := path.Join(toolsBinDir, "."+binName+".import")
+			if binName != "" {
+				if _, err := os.Stat(path.Join(toolsBinDir, binName)); err == nil {
+					if built, err := os.ReadFile(stamp); err == nil && string(built) == localToolImport {
+						// Skip named binary which we already have, at this version
+						continue
+					}
+				}
+			}
+
+			f := func() error {
+				if err := sh.Run("go", "install", "-v", localToolImport); err != nil {
+					return err
+				}
+				if binName != "" {
+					return os.WriteFile(stamp, []byte(localToolImport), 0o644)
+				}
+				return nil
+			}
 			toolTargets = append(toolTargets, f)
 		}
 
@@ -449,10 +476,9 @@ func Tools() (err error) {
 		return nil
 	}
 
-	// golangci-lint don't want to support if it's not a binary release, so
-	// don't go-install.
-
-	if berr := toolBuild("static", "github.com/golangci/golangci-lint/cmd/golangci-lint@v1.48.0", "github.com/wadey/gocovmerge@latest"); berr != nil {
+	if berr := toolBuild("static", []string{"golangci-lint", "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0"},
+		[]string{"gocovmerge", "github.com/wadey/gocovmerge@latest"},
+	); berr != nil {
 		return berr
 	}
 
@@ -460,8 +486,8 @@ func Tools() (err error) {
 }
 
 func lintArgs(args ...string) []string {
-	returnedArgs := []string{"-j", fmt.Sprintf("%v", concurrency), fmt.Sprintf(
-		"--deadline=%s", linterDeadline.String())}
+	returnedArgs := []string{"-j", strconv.Itoa(concurrency), fmt.Sprintf(
+		"--timeout=%s", linterDeadline.String())}
 	returnedArgs = append(returnedArgs, args...)
 	return returnedArgs
 }
@@ -532,23 +558,11 @@ func LintersBisect() error {
 	}
 	errs := map[string]error{}
 
-	// Annoyingly, we have to override .golangci.yml to allow us to pick linters
-	// one by one.
-	golangCi := make(map[string]interface{})
-	_ = yaml.Unmarshal(must(ioutil.ReadFile(".golangci.yml")), golangCi)
-	delete(golangCi, "linters")
-	tempConfig, err := ioutil.TempFile("", ".golangci.*.yml")
-	if err != nil {
-		return errors.Wrap(err, "LintersBisect: TempFile failed")
-	}
-	_ = must(tempConfig.Write(must(yaml.Marshal(golangCi))))
-	defer os.Remove(tempConfig.Name())
-
+	//nolint:perfsprint
 	for _, linter := range linters {
-		extraArgs := lintArgs("run",
-			fmt.Sprintf("--config=%s", tempConfig.Name()),
-			"--disable-all",
-			fmt.Sprintf("--enable=%s", linter))
+		// --enable-only overrides the configured linter set while keeping
+		// the rest of the configuration.
+		extraArgs := lintArgs("run", fmt.Sprintf("--enable-only=%s", linter))
 		extraArgs = append(extraArgs, goDirs...)
 		err := sh.RunV("golangci-lint", extraArgs...)
 		if err != nil {
@@ -566,14 +580,25 @@ func LintersBisect() error {
 	return nil
 }
 
-// fmt runs golangci-lint with the formatter options.
+// formattingLinter runs the golangci-lint formatters and style linters,
+// either reporting or fixing problems.
 func formattingLinter(doFixes bool) error {
 	mg.Deps(Tools)
-	args := []string{"run", "--no-config", "--disable-all", "--enable=gofmt", "--enable=goimports", "--enable=godot"}
+	fmtArgs := []string{"fmt", "--no-config", "--enable=gofmt", "--enable=goimports"}
+	runArgs := []string{"run", "--no-config", "--default=none", "--enable=godot", "--enable=tagalign"}
 	if doFixes {
-		args = append(args, "--fix")
+		runArgs = append(runArgs, "--fix")
+	} else {
+		fmtArgs = append(fmtArgs, "--diff")
 	}
-	return sh.RunV("golangci-lint", args...)
+	// Only this module's packages, as lint checks: not other modules in the
+	// tree (goSrc).
+	fmtArgs = append(fmtArgs, goDirs...)
+	runArgs = append(runArgs, goDirs...)
+	if err := sh.RunV("golangci-lint", fmtArgs...); err != nil {
+		return err
+	}
+	return sh.RunV("golangci-lint", runArgs...)
 }
 
 // Style checks formatting of the file. CI will run this before acceptiing PRs.
@@ -588,7 +613,7 @@ func Fmt() error {
 
 func listCoverageFiles() ([]string, error) {
 	result := []string{}
-	finfos, derr := ioutil.ReadDir(coverageDir)
+	finfos, derr := os.ReadDir(coverageDir)
 	if derr != nil {
 		return result, derr
 	}
@@ -646,10 +671,11 @@ func Coverage() error {
 	if err != nil {
 		return err
 	}
-	return ioutil.WriteFile(constCoverFile, []byte(mergedCoverage), os.FileMode(0777))
+	return os.WriteFile(constCoverFile, []byte(mergedCoverage), os.FileMode(0777))
 }
 
 // All runs a full suite suitable for CI
+//
 //nolint:unparam
 func All() error {
 	mg.SerialDeps(Style, Lint, Test, Coverage, Release)
@@ -657,6 +683,7 @@ func All() error {
 }
 
 // GithubReleaseMatrix emits a line to setup build matrix jobs for release builds.
+//
 //nolint:unparam
 func GithubReleaseMatrix() error {
 	output := make([]string, 0, len(platforms))
@@ -664,8 +691,21 @@ func GithubReleaseMatrix() error {
 		output = append(output, platform.String())
 	}
 	jsonData := must(json.Marshal(output))
-	fmt.Printf("::set-output name=release-matrix::%s\n", string(jsonData))
-	return nil
+	line := fmt.Sprintf("release-matrix=%s\n", string(jsonData))
+
+	// GitHub Actions reads step outputs from the file named by GITHUB_OUTPUT.
+	outputFile := os.Getenv("GITHUB_OUTPUT")
+	if outputFile == "" {
+		fmt.Print(line)
+		return nil
+	}
+	f, err := os.OpenFile(outputFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(line)
+	return err
 }
 
 func makeBuilder(cmd string, platform Platform) func() error {
@@ -690,7 +730,7 @@ func makeBuilder(cmd string, platform Platform) func() error {
 
 		fmt.Println("Building", platform.PlatformBin(cmd))
 		return sh.RunWith(map[string]string{"CGO_ENABLED": "0", "GOOS": platform.OS, "GOARCH": platform.Arch},
-			"go", "build", "-a", "-ldflags", fmt.Sprintf("-buildid='' -extldflags '-static' -X version.Version=%s", version),
+			"go", "build", "-a", "-ldflags", fmt.Sprintf("-buildid='' -extldflags '-static' -X github.com/wrouesnel/reverse_exporter/version.Version=%s", version),
 			"-trimpath", "-o", platform.PlatformBin(cmd), cmdSrc)
 	}
 	return f
@@ -737,6 +777,7 @@ func Binary() error {
 }
 
 // doReleaseBin handles the deferred building of an actual release binary.
+//
 //nolint:gocritic
 func doReleaseBin(OSArch string) func() error {
 	platform, ok := platformsLookup[OSArch]
@@ -754,6 +795,7 @@ func doReleaseBin(OSArch string) func() error {
 }
 
 // ReleaseBin builds cross-platform release binaries under the bin/ directory.
+//
 //nolint:gocritic
 func ReleaseBin(OSArch string) error {
 	return doReleaseBin(OSArch)()
@@ -770,6 +812,7 @@ func ReleaseBinAll() error {
 }
 
 // Release builds release archives under the release/ directory.
+//
 //nolint:gocritic
 func doRelease(OSArch string) func() error {
 	platform, ok := platformsLookup[OSArch]
@@ -792,7 +835,7 @@ func doRelease(OSArch string) func() error {
 				}
 				archiveDir := path.Join(binDir, platform.ArchiveDir())
 				fmt.Println("Archiving", archiveName)
-				return archiver.NewZip().Archive([]string{archiveDir}, archiveName)
+				return archiveZip(archiveDir, archiveName)
 			})
 		}
 
@@ -804,11 +847,111 @@ func doRelease(OSArch string) func() error {
 			}
 			archiveDir := path.Join(binDir, platform.ArchiveDir())
 			fmt.Println("Archiving", archiveName)
-			return archiver.NewTarGz().Archive([]string{archiveDir}, archiveName)
+			return archiveTarGz(archiveDir, archiveName)
 		})
 
 		return waitResults(archiveCmds)()
 	}
+}
+
+// walkArchiveDir calls fn for every file and directory under srcDir, with its
+// slash-separated name relative to srcDir's parent, so that archives contain
+// srcDir itself as their single top-level directory.
+func walkArchiveDir(srcDir string, fn func(name string, path string, info fs.FileInfo) error) error {
+	base := filepath.Dir(srcDir)
+	return filepath.Walk(srcDir, func(p string, info fs.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(base, p)
+		if err != nil {
+			return err
+		}
+		return fn(filepath.ToSlash(rel), p, info)
+	})
+}
+
+func copyFileTo(w io.Writer, p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = io.Copy(w, f)
+	return err
+}
+
+// archiveTarGz writes srcDir to a gzipped tarball at archiveName.
+func archiveTarGz(srcDir string, archiveName string) (rerr error) {
+	out, err := os.Create(archiveName)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); rerr == nil {
+			rerr = cerr
+		}
+	}()
+	gzw := gzip.NewWriter(out)
+	tw := tar.NewWriter(gzw)
+	if err := walkArchiveDir(srcDir, func(name string, p string, info fs.FileInfo) error {
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = name
+		if info.IsDir() {
+			hdr.Name += "/"
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		return copyFileTo(tw, p)
+	}); err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gzw.Close()
+}
+
+// archiveZip writes srcDir to a zip file at archiveName.
+func archiveZip(srcDir string, archiveName string) (rerr error) {
+	out, err := os.Create(archiveName)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if cerr := out.Close(); rerr == nil {
+			rerr = cerr
+		}
+	}()
+	zw := zip.NewWriter(out)
+	if err := walkArchiveDir(srcDir, func(name string, p string, info fs.FileInfo) error {
+		hdr, err := zip.FileInfoHeader(info)
+		if err != nil {
+			return err
+		}
+		hdr.Name = name
+		if info.IsDir() {
+			hdr.Name += "/"
+			_, err := zw.CreateHeader(hdr)
+			return err
+		}
+		hdr.Method = zip.Deflate
+		w, err := zw.CreateHeader(hdr)
+		if err != nil {
+			return err
+		}
+		return copyFileTo(w, p)
+	}); err != nil {
+		return err
+	}
+	return zw.Close()
 }
 
 // PlatformTargets prints the list of target platforms
@@ -825,6 +968,7 @@ func PlatformTargets() error {
 }
 
 // Release a binary archive for a specific platform
+//
 //nolint:gocritic
 func Release(OSArch string) error {
 	return doRelease(OSArch)()
@@ -857,6 +1001,7 @@ func Clean() error {
 }
 
 // Debug prints the value of internal state variables
+//
 //nolint:unparam
 func Debug() error {
 	fmt.Println("Source Files:", goSrc)
@@ -872,7 +1017,7 @@ func Debug() error {
 func Autogen() error {
 	fmt.Println("Installing git hooks in local repository...")
 
-	for _, fname := range must(ioutil.ReadDir(gitHookDir)) {
+	for _, fname := range must(os.ReadDir(gitHookDir)) {
 		hookName := fname.Name()
 		if !fname.IsDir() {
 			continue
@@ -882,7 +1027,7 @@ func Autogen() error {
 		repoHookPath := path.Join(gitHookDir, fname.Name())
 
 		scripts := []string{}
-		for _, scriptName := range must(ioutil.ReadDir(repoHookPath)) {
+		for _, scriptName := range must(os.ReadDir(repoHookPath)) {
 			if scriptName.IsDir() {
 				continue
 			}
@@ -891,7 +1036,7 @@ func Autogen() error {
 
 			scripts = append(scripts, relHookPath)
 
-			data, err := ioutil.ReadFile(gitHookPath)
+			data, err := os.ReadFile(gitHookPath)
 			if err != nil {
 				data = []byte("#!/bin/bash\n")
 			}
@@ -942,7 +1087,7 @@ func Autogen() error {
 			updatedScript = append(updatedScript, scriptPackage...)
 			updatedScript = append(updatedScript, splitHook[tailAt:]...)
 
-			err = ioutil.WriteFile(gitHookPath, []byte(strings.Join(updatedScript, "\n")),
+			err = os.WriteFile(gitHookPath, []byte(strings.Join(updatedScript, "\n")),
 				os.FileMode(0755))
 			if err != nil {
 				return err

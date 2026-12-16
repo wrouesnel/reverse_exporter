@@ -1,22 +1,26 @@
-# Dockerfile for building the containerized poller_exporter
-# golang:1.18 as of 2022-07-04
-FROM golang@sha256:1bbb02af44e5324a6eabe502b6a928d368977225c0255bc9aca4a734145f86e1 AS build
+# Builds on the host platform and cross-compiles for the target, so multi-arch
+# builds don't run the Go toolchain under emulation.
+FROM --platform=$BUILDPLATFORM golang:1.27 AS build
 
-MAINTAINER William Rouesnel <wrouesnel@wrouesnel.com>
-EXPOSE 9115
+ARG TARGETOS
+ARG TARGETARCH
 
-COPY ./ /workdir/
 WORKDIR /workdir
+COPY go.mod go.sum ./
+RUN go mod download
 
-RUN go run mage.go binary
+COPY . .
+RUN go run mage.go releaseBin "${TARGETOS}-${TARGETARCH}" \
+    && cp bin/*_"${TARGETOS}-${TARGETARCH}"/reverse_exporter /reverse_exporter
 
 FROM scratch
 
-MAINTAINER Will Rouesnel <wrouesnel@wrouesnel.com>
+LABEL org.opencontainers.image.authors="Will Rouesnel <wrouesnel@wrouesnel.com>"
+EXPOSE 9998
 
 ENV PATH=/bin
-COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs
-COPY --from=build /workdir/reverse_exporter /bin/reverse_exporter
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=build /reverse_exporter /bin/reverse_exporter
 COPY /reverse_exporter.yml /config/reverse_exporter.yml
 
 ENTRYPOINT ["/bin/reverse_exporter"]
