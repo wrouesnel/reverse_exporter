@@ -24,6 +24,7 @@ var (
 	ErrNetProxyScrapeError        = errors.New("HTTP proxy failed to read backend")
 	ErrUnknownExporterType        = errors.New("cannot configure unknown exporter type")
 	ErrExporterNameUsedTwice      = errors.New("cannot use the same exporter name twice for one endpoint")
+	ErrInvalidExecInterval        = errors.New("exec_cached exporters need a positive exec_interval")
 )
 
 // MetricProxy presents an interface which allows a context-cancellable scrape of a backend proxy.
@@ -41,14 +42,20 @@ func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.
 	// Initialize a basic reverse proxy
 	backend := &ReverseProxyEndpoint{
 		metricPath: reverseExporter.Path,
-		backends:   make([]MetricProxy, 0),
+		backends:   make([]*rewriteProxy, 0),
 	}
 	backend.handler = backend.serveMetricsHTTP
 
 	usedNames := make(map[string]struct{})
 
+	exporters := reverseExporter.Exporters
+	if exporters == nil {
+		// An endpoint with no exporters key serves only reverse_exporter_up (none).
+		exporters = &config.ExportersConfig{}
+	}
+
 	// Start adding backends
-	for _, exporter := range reverseExporter.Exporters.All() {
+	for _, exporter := range exporters.All() {
 		var newExporter MetricProxy
 
 		baseExporter := exporter.GetBaseExporter()
@@ -63,6 +70,9 @@ func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.
 			eLog.Debug("Adding new exec reverseExporter proxy")
 			newExporter = newExecProxy(e)
 		case *config.ExecCachingExporterConfig:
+			if e.ExecInterval <= 0 {
+				return nil, errors.Wrapf(ErrInvalidExecInterval, "exporter %q", baseExporter.Name)
+			}
 			eLog.Debug("Adding new caching exec reverseExporter proxy")
 			newExporter = newExecCachingProxy(e)
 		case *config.HTTPExporterConfig:
@@ -105,6 +115,7 @@ func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.
 
 		// Configure the rewriting proxy shim.
 		rewriteProxy := &rewriteProxy{
+			name:   baseExporter.Name,
 			proxy:  newExporter,
 			labels: labels,
 		}

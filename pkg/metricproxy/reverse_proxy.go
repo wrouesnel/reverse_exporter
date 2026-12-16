@@ -4,7 +4,6 @@ import (
 	"net/http"
 	"sync"
 
-	dto "github.com/prometheus/client_model/go"
 	"go.uber.org/zap"
 )
 
@@ -14,7 +13,7 @@ type ReverseProxyEndpoint struct {
 	// metricPath is the path this RPE endpoint is being proxied under
 	metricPath string
 	// backends is a list of metric proxy's currently under this backend
-	backends []MetricProxy
+	backends []*rewriteProxy
 	// handler is the (possibly wrapped) function which provides the real ServeHTTP
 	handler http.HandlerFunc
 }
@@ -27,49 +26,36 @@ func (rpe *ReverseProxyEndpoint) ServeHTTP(wr http.ResponseWriter, req *http.Req
 // serveMetricsHTTP implements http.Handler. Specifically: it serves the aggregated rewritten
 // Prometheus endpoints contained underneath it. This function is the direct handler -
 // ServeHTTP on the interface varies based on the other wrappers used to construct it.
+//
+// Every backend is scraped concurrently. Their metric families are merged by name, a
+// reverse_exporter_up gauge reports which backends succeeded, and the endpoint fails with
+// 500 if the merged result contains the same series twice.
 func (rpe *ReverseProxyEndpoint) serveMetricsHTTP(wr http.ResponseWriter, req *http.Request) {
-	log := zap.L()
+	log := zap.L().With(zap.String("path", rpe.metricPath))
 	ctx := req.Context()
+	query := req.URL.Query()
 
 	// As an appliance, we return nothing till we know the result of our reverse
 	// proxied metrics.
-	wg := new(sync.WaitGroup)
-	// This channel is guarded by wg - it will be closed when the waitgroup
-	// finishes.
-	mfsCh := make(chan []*dto.MetricFamily)
-	mfsResultCh := make(chan []*dto.MetricFamily)
-
-	// On request, request all included exporters to return values.
 	log.Debug("Scraping", zap.Int("num_exporters", len(rpe.backends)))
-	for _, backend := range rpe.backends {
+	results := make([]backendResult, len(rpe.backends))
+	wg := new(sync.WaitGroup)
+	for idx, backend := range rpe.backends {
 		wg.Add(1)
-		go func(mfsCh chan<- []*dto.MetricFamily, backend MetricProxy) {
+		go func() {
 			defer wg.Done()
-			mfs, err := backend.Scrape(ctx, req.URL.Query())
-			if err != nil {
-				log.Error("Error while scraping backend handler for endpoint", zap.Error(err))
-				return
-			}
-			mfsCh <- mfs
-		}(mfsCh, backend)
+			mfs, err := backend.Scrape(ctx, query)
+			results[idx] = backendResult{name: backend.name, mfs: mfs, err: err}
+		}()
 	}
-	// metric aggregator combines all the scraped metrics and emits them to the
-	// result channel.
-	go func(chan<- []*dto.MetricFamily) {
-		mfs := []*dto.MetricFamily{}
-		for inpMfs := range mfsCh {
-			mfs = append(mfs, inpMfs...)
-		}
-		mfsResultCh <- mfs
-		close(mfsResultCh)
-	}(mfsResultCh)
-
-	// Wait for all scrapers to return and results to aggregate
-	log.Debug("Waiting for scrapers to return")
 	wg.Wait()
-	close(mfsCh)
-	// collect results from mfsResultCh
-	allMfs := <-mfsResultCh
+
+	allMfs, err := mergeMetricFamilies(log, results)
+	if err != nil {
+		log.Error("Refusing to serve inconsistent metrics", zap.Error(err))
+		http.Error(wr, "An error has occurred while merging metrics:\n\n"+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	// serialize the resulting metrics to the Prometheus format and return them
 	handleSerializeMetrics(wr, req, allMfs)
 }

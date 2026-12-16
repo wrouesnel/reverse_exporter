@@ -69,8 +69,14 @@ func scrape(ctx context.Context, deadline time.Duration, address string, values 
 	//req.Header.Set("X-Prometheus-Scrape-Timeout-Seconds", fmt.Sprintf("%f", s.timeout.Seconds()))
 
 	// Replace query parameters only if specified
-	if values != nil {
-		req.URL.RawQuery = values.Encode()
+	// Forwarded parameters are laid over the address's own query string, which is
+	// kept (e.g. a blackbox_exporter target and module).
+	if len(values) > 0 {
+		query := req.URL.Query()
+		for key, vals := range values {
+			query[key] = vals
+		}
+		req.URL.RawQuery = query.Encode()
 	}
 
 	// If a non-zero deadline is specificed, derive a new context - otherwise just

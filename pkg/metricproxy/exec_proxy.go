@@ -1,8 +1,10 @@
 package metricproxy
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"os/exec"
 	"sync"
@@ -13,6 +15,7 @@ import (
 
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
+	"google.golang.org/protobuf/proto"
 )
 
 // ensure fileProxy implements MetricProxy.
@@ -21,6 +24,8 @@ var _ MetricProxy = &execProxy{}
 var (
 	// ErrScrapeTimeoutBeforeExecFinished returned when a context times out before the exec exporter receives metrics.
 	ErrScrapeTimeoutBeforeExecFinished = errors.New("scrape timed out before exec finished")
+	// ErrExecTimedOut is returned when a cached metric script runs longer than its exec_interval.
+	ErrExecTimedOut = errors.New("metric script timed out")
 )
 
 // scrapeResult is used to communicate the result of a scrape to waiting listeners.
@@ -52,6 +57,7 @@ type execCachingProxy struct {
 
 	lastExec      time.Time
 	lastResult    []*dto.MetricFamily
+	lastErr       error
 	resultReadyCh <-chan struct{}
 	lastResultMtx *sync.RWMutex
 
@@ -251,7 +257,12 @@ func (ep *execProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 	select {
 	case results := <-waitCh:
 		ep.log.Debug("Scraper exiting with results")
-		return results.mfs, results.err
+		if results.err != nil {
+			return nil, results.err
+		}
+		// Every waiting scraper receives the same result, and scrapes rewrite the
+		// labels of the metrics they return: each gets its own copy.
+		return cloneMetricFamilies(results.mfs), nil
 	case <-ctx.Done():
 		ep.log.Debug("Scraper exiting due to context finished")
 		return nil, ErrScrapeTimeoutBeforeExecFinished
@@ -279,6 +290,29 @@ func newExecCachingProxy(config *config.ExecCachingExporterConfig) *execCachingP
 	return &newProxy
 }
 
+// runOnce executes the script, waiting for it to exit, and decodes its output. A run
+// which takes longer than the exec interval is killed.
+func (ecp *execCachingProxy) runOnce() ([]*dto.MetricFamily, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), ecp.execInterval)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, ecp.commandPath, ecp.arguments...) //nolint:gosec
+	// Don't wait forever on output pipes held open by the script's own children.
+	cmd.WaitDelay = time.Second
+	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%w: ran longer than exec_interval %s", ErrExecTimedOut, ecp.execInterval)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("metric script failed: %w", err)
+	}
+	mfs, err := decodeMetrics(bytes.NewReader(output), expfmt.FmtText)
+	if err != nil {
+		return nil, fmt.Errorf("metric decoding from script output failed: %w", err)
+	}
+	return mfs, nil
+}
+
 func (ecp *execCachingProxy) execer(rdyCh chan<- struct{}) {
 	ecp.log.Debug("ExecCachingProxy started")
 
@@ -289,41 +323,16 @@ func (ecp *execCachingProxy) execer(rdyCh chan<- struct{}) {
 		ecp.log.Debug("Executing metric script on timeout")
 
 		ecp.lastExec = time.Now()
-		cmd := exec.Command(ecp.commandPath, ecp.arguments...) //nolint:gosec
-		outRdr, perr := cmd.StdoutPipe()
-		if perr != nil {
-			ecp.log.Error("Error opening stdout pipe to metric script", zap.Error(perr))
-			continue
+		mfs, err := ecp.runOnce()
+		if err != nil {
+			ecp.log.Error("Cached metric script run failed", zap.Error(err))
 		}
 
-		if err := cmd.Start(); err != nil {
-			ecp.log.Error("Error starting metric script", zap.Error(err))
-			continue
-		}
-
-		//if err := cmd.Wait(); err != nil {
-		//	ecp.log.With("error", err.Error()).
-		//		Errorln("Metric script exited with error")
-		//	continue
-		//}
-
-		mfs, derr := decodeMetrics(outRdr, expfmt.FmtText)
-		// Hard kill the script once metric decoding finishes. It's the only way to be sure.
-		// Maybe sigterm with a timeout?
-		if err := cmd.Process.Kill(); err != nil {
-			ecp.log.
-				Error("Error sending kill signal to subprocess", zap.Error(derr))
-		}
-		if derr != nil {
-			ecp.log.Error("Metric decoding from script output failed", zap.Error(derr))
-			continue
-		}
-
-		// Cache new metrics
 		ecp.lastResultMtx.Lock()
 		ecp.lastResult = mfs
+		ecp.lastErr = err
 		if rdyCh != nil {
-			// Better way?
+			// The first run has finished, successfully or not: scrapes stop waiting.
 			close(rdyCh)
 			rdyCh = nil
 		}
@@ -331,24 +340,30 @@ func (ecp *execCachingProxy) execer(rdyCh chan<- struct{}) {
 	}
 }
 
-// Scrape simply retrieves the cached metrics, or waits until they are available.
+// Scrape returns a copy of the last run's metrics, or the error it failed with.
 func (ecp *execCachingProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.MetricFamily, error) {
-	var rerr error
-
 	select {
 	case <-ecp.resultReadyCh:
 		zap.L().Debug("Returning cached results of scrape")
 	case <-ctx.Done():
-		// context cancelled before scrape finished
-		rerr = ErrScrapeTimeoutBeforeExecFinished
-		return []*dto.MetricFamily{}, rerr
+		return []*dto.MetricFamily{}, ErrScrapeTimeoutBeforeExecFinished
 	}
 
-	var retMetrics []*dto.MetricFamily
-
 	ecp.lastResultMtx.RLock()
-	retMetrics = ecp.lastResult
-	ecp.lastResultMtx.RUnlock()
+	defer ecp.lastResultMtx.RUnlock()
+	if ecp.lastErr != nil {
+		return nil, ecp.lastErr
+	}
 
-	return retMetrics, rerr
+	// Scrapes rewrite the labels of the metrics they return, so each gets its own copy.
+	return cloneMetricFamilies(ecp.lastResult), nil
+}
+
+// cloneMetricFamilies deep-copies metric families.
+func cloneMetricFamilies(mfs []*dto.MetricFamily) []*dto.MetricFamily {
+	clones := make([]*dto.MetricFamily, 0, len(mfs))
+	for _, mf := range mfs {
+		clones = append(clones, proto.CloneOf(mf))
+	}
+	return clones
 }

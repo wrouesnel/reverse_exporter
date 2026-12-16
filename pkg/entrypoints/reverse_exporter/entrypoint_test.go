@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/wrouesnel/ctxstdio"
+	"github.com/wrouesnel/reverse_exporter/pkg/config"
 	"github.com/wrouesnel/reverse_exporter/pkg/entrypoints/reverse_exporter"
+	"github.com/wrouesnel/reverse_exporter/pkg/metricproxy"
 	"github.com/wrouesnel/reverse_exporter/version"
 )
 
@@ -175,5 +177,117 @@ reverse_exporters: []
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("exporter kept running although its listener could not be opened")
+	}
+}
+
+// startExporter runs the exporter with the given config (formatted with its listen
+// address) until the test ends, and returns its base URL once it answers.
+func startExporter(t *testing.T, configTemplate string, readyPath string) string {
+	t.Helper()
+	addr := freeAddr(t)
+	configPath := writeFile(t, t.TempDir(), "config.yml", fmt.Sprintf(configTemplate, addr))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan int, 1)
+	go func() {
+		exitCode, _, _ := runEntrypoint(ctx, t, "--config-file", configPath)
+		done <- exitCode
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Error("exporter did not shut down")
+		}
+	})
+
+	base := "http://" + addr
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		resp, err := http.Get(base + readyPath)
+		if err == nil {
+			_ = resp.Body.Close()
+			return base
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("exporter never answered: %v", err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func TestReadHeaderTimeout(t *testing.T) {
+	t.Parallel()
+	base := startExporter(t, `
+web:
+  read_header_timeout: 300ms
+  listen:
+    - tcp://%s
+reverse_exporters: []
+`, "/")
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Send an incomplete request and never finish the headers.
+	if _, err := conn.Write([]byte("GET / HTTP/1.1\r\nHost: x\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	start := time.Now()
+	_, err = io.ReadAll(conn)
+	if elapsed := time.Since(start); err != nil || elapsed > 3*time.Second {
+		t.Fatalf("connection with unfinished headers was not closed by the server (after %s, err %v)", elapsed, err)
+	}
+}
+
+func TestContextPath(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	metricsPath := writeFile(t, dir, "metrics.prom", "# TYPE m gauge\nm 1\n")
+	base := startExporter(t, `
+web:
+  context_path: /prefix
+  listen:
+    - tcp://%s
+reverse_exporters:
+- path: /metrics
+  exporters:
+    file:
+    - name: f
+      path: `+metricsPath+`
+`, "/")
+
+	for path, want := range map[string]int{"/prefix/metrics": http.StatusOK, "/metrics": http.StatusNotFound} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: got %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}
+
+// TestShippedConfigsStart checks every example config in the repository loads and
+// builds its endpoints.
+func TestShippedConfigsStart(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"reverse_exporter.yml", "reverse_exporter.complete.yml", "reverse_exporter.test.yml"} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := config.LoadFromFile(filepath.Join("..", "..", "..", name))
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			for _, re := range cfg.ReverseExporters {
+				if _, err := metricproxy.NewMetricReverseProxy(re); err != nil {
+					t.Errorf("endpoint %s: %v", re.Path, err)
+				}
+			}
+		})
 	}
 }

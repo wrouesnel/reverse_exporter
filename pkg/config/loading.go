@@ -108,7 +108,7 @@ func LoadAndSanitizeConfig(configData []byte) (string, error) {
 
 // Load loads a configuration file from the supplied bytes.
 //
-//nolint:forcetypeassert,cyclop
+//nolint:cyclop
 func Load(configData []byte) (*Config, error) {
 	defaultMap := loadDefaultConfigMap()
 	configMap, err := loadConfigMap(configData)
@@ -130,38 +130,21 @@ func Load(configData []byte) (*Config, error) {
 		return nil, errors.Wrap(err, "Load: config map decoding failed")
 	}
 
-	// Merge host defaults to all hosts
-	exporterDefaults := configMap["exporter_defaults"].(map[string]any)
-
-	// Merge host service defaults to all services
-	for _, exporterIntf := range configMap["reverse_exporters"].([]any) {
-		reverseExporter := exporterIntf.(map[string]any)
-
-		if _, ok := reverseExporter["http"]; ok {
-			for _, serviceIntf := range reverseExporter["http"].([]any) {
-				service := serviceIntf.(map[string]any)
-				configMapMerge(exporterDefaults["http"].(map[string]any), service)
-			}
-		}
-
-		if _, ok := reverseExporter["file"]; ok {
-			for _, serviceIntf := range reverseExporter["file"].([]any) {
-				service := serviceIntf.(map[string]any)
-				configMapMerge(exporterDefaults["file"].(map[string]any), service)
-			}
-		}
-
-		if _, ok := reverseExporter["exec"]; ok {
-			for _, serviceIntf := range reverseExporter["exec"].([]any) {
-				service := serviceIntf.(map[string]any)
-				configMapMerge(exporterDefaults["exec"].(map[string]any), service)
-			}
-		}
-
-		if _, ok := reverseExporter["exec_cached"]; ok {
-			for _, serviceIntf := range reverseExporter["exec_cached"].([]any) {
-				service := serviceIntf.(map[string]any)
-				configMapMerge(exporterDefaults["exec_cached"].(map[string]any), service)
+	// Merge the exporter defaults into every exporter of every endpoint. The first
+	// decode has already checked the shape of the map, so these assertions only
+	// skip what isn't there.
+	exporterDefaults, _ := configMap["exporter_defaults"].(map[string]any)
+	reverseExporters, _ := configMap["reverse_exporters"].([]any)
+	for _, reverseExporterIntf := range reverseExporters {
+		reverseExporter, _ := reverseExporterIntf.(map[string]any)
+		exporters, _ := reverseExporter["exporters"].(map[string]any)
+		for exporterType, servicesIntf := range exporters {
+			defaults, _ := exporterDefaults[exporterType].(map[string]any)
+			services, _ := servicesIntf.([]any)
+			for _, serviceIntf := range services {
+				if service, ok := serviceIntf.(map[string]any); ok {
+					configMapMerge(defaults, service)
+				}
 			}
 		}
 	}

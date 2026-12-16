@@ -23,5 +23,10 @@ COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /reverse_exporter /bin/reverse_exporter
 COPY /reverse_exporter.yml /config/reverse_exporter.yml
 
+# The default --config-file (reverse_exporter.yml) is relative, so run from
+# /config: a config mounted at /config/reverse_exporter.yml is found, with or
+# without other arguments.
+WORKDIR /config
+
 ENTRYPOINT ["/bin/reverse_exporter"]
 CMD ["--log-format=json"]

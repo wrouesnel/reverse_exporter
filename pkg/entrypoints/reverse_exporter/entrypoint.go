@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/samber/lo"
 	"github.com/wrouesnel/reverse_exporter/pkg/config"
@@ -158,9 +159,13 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 
 	l.Info("Starting HTTP server")
 	webCtx, webCancel := context.WithCancel(ctx)
-	listeners, errCh, listenerErr := multihttp.Listen(lo.Map(cfg.Web.Listen, func(t config.URL, _ int) string {
+	server := &http.Server{
+		Handler:           router,
+		ReadHeaderTimeout: time.Duration(cfg.Web.ReadHeaderTimeout),
+	}
+	listeners, errCh, listenerErr := multihttp.ListenFunc(lo.Map(cfg.Web.Listen, func(t config.URL, _ int) string {
 		return t.String()
-	}), router)
+	}), server.Serve)
 	if listenerErr != nil {
 		// Listen closes any listeners it opened before failing. Exit non-zero
 		// so supervisors (systemd Restart=on-failure, container restart

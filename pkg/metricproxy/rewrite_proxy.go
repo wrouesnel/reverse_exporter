@@ -15,6 +15,8 @@ var _ MetricProxy = &rewriteProxy{}
 // rewriteProxy implements the MetricProxy interface by proxying to another proxy
 // and rewriting the metrics it returns.
 type rewriteProxy struct {
+	// name is the exporter's configured name, reported by reverse_exporter_up.
+	name   string
 	proxy  MetricProxy
 	labels model.LabelSet
 }

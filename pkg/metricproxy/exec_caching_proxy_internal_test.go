@@ -23,7 +23,7 @@ const timestampingTestMetricName = "test_metric_time"
 const timestampingExecProxyScript = `#!/bin/bash
 # This script outputs the time when it is executed.
 cat << EOF
-test_metric_time $(date +%s)
+test_metric_time $(date +%s.%N)
 EOF
 `
 
