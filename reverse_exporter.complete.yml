@@ -32,20 +32,22 @@ reverse_exporters:
     http:
     - name: prometheus
       address: http://127.0.0.1:9090/metrics
-      # proxy_timeout sets the TCP deadline for a request to complete. No data
+      # timeout sets the deadline for a request to complete. No data
       # is returned by an endpoint until all exporters have received data, so keep
       # this low (or preferably: don't use network endpoints).
       # a value of 0 means no timeout (the request can potentially stall until the
-      # client terminates, which Prometheus will do by default).
+      # client terminates, which Prometheus will do by default). If unset, the
+      # value from exporter_defaults (1s unless changed) applies.
       timeout: 1s
     - address: http://127.0.0.1:9100/metrics
       name: node_exporter
       # labels is a map of additional static labels to add (in addition to the
-      # enforced "name" field)
+      # enforced "exporter_name" label, which they can't override). Labels with the
+      # same name on the exporter's own metrics are overridden.
       labels:
         node_uuid: some.special.identifier
     # metrics from jobs inside a container can be easily included provided they are
-    # in the text exposition format. Just path a file URI as the address.
+    # in the text exposition format. Just give the path of the file.
     file:
     - name: cron_metrics
       path: example.metrics.prom
@@ -57,13 +59,15 @@ reverse_exporters:
     - name: dynamic_metrics
       command: ./scripted_metrics.sh
       args: ["arg1", "arg2"]
-    # In caching mode, the command is executed continuously with a given timeout, and cached results
-    # are served to Prometheus instances. Your script should probably include a timestamp in this mode.
+    # In caching mode, the command is executed every exec_interval and the result of the last run is
+    # served to Prometheus instances. A run that takes longer than exec_interval is killed, and a
+    # failed run is reported as reverse_exporter_up 0 until the next one succeeds. Your script should
+    # probably include a timestamp in this mode.
     exec_cached:
     - name: periodic_dynamic_metrics
       command: ./scripted_metrics.sh
       args: []
-      # interval to execute the script over
+      # interval to execute the script over (required, must be positive)
       exec_interval: 30s
 
 # The exporter does support declaring arbitrary paths, for example if you were
@@ -73,11 +77,12 @@ reverse_exporters:
   exporters:
     http:
     - name: blackbox_exporter
-      address: http://127.0.0.1:9998/probe
+      # Query parameters in the address are kept; forwarded ones override them.
+      address: http://127.0.0.1:9115/probe?module=http_2xx
       # disable appending the name (above) to the exporter. Important: if you end
-      # up combining multiple metrics with undistinguished names, the endpoint
-      # will disable itself.
+      # up combining identical series from multiple exporters, scrapes of the
+      # endpoint fail with HTTP 500 naming them.
       no_rewrite: true
-      # ForwardURLParams determines whether the exporter will have ALL url params
-      # of the parent request added to it.
+      # forward_url_params forwards the query string of the scrape (e.g.
+      # ?target=example.com) to the exporter.
       forward_url_params: true
