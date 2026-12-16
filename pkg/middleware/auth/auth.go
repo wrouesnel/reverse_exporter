@@ -73,10 +73,14 @@ func SetupAuthHandler(config *config.AuthConfig, next http.Handler) (http.Handle
 		l.Debug("Authentication Middleware")
 		user, err := strategy.Authenticate(r.Context(), r)
 
-		switch {
-		case errors.Is(err, ErrInvalidUser), errors.Is(err, ErrInvalidCredentials):
+		// Any failure is a 401: the union strategy wraps the validator's errors
+		// (and reports missing credentials) in its own error type, so matching
+		// ErrInvalidUser/ErrInvalidCredentials alone let failures fall through
+		// to a nil user and panic.
+		if err != nil || user == nil {
 			l.Debug("Authentication Failed", zap.Error(err))
 			code := http.StatusUnauthorized
+			w.Header().Set("WWW-Authenticate", `Basic realm="reverse_exporter"`)
 			http.Error(w, http.StatusText(code), code)
 			return
 		}
