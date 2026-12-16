@@ -78,7 +78,7 @@ func rewriteMetrics(labels model.LabelSet, mfs []*dto.MetricFamily) {
 
 // handleSerializeMetrics writes the samples as metrics to the given http.ResponseWriter.
 func handleSerializeMetrics(w http.ResponseWriter, req *http.Request, mfs []*dto.MetricFamily) {
-	contentType := expfmt.Negotiate(req.Header)
+	contentType := expfmt.NegotiateAccept(req.Header, expfmt.DefaultAcceptedFormats()...)
 	buf := getBuf()
 	defer giveBuf(buf)
 	writer, encoding := decorateWriter(req, buf)
@@ -114,8 +114,8 @@ func handleSerializeMetrics(w http.ResponseWriter, req *http.Request, mfs []*dto
 // (which is empty if no compression is enabled).
 func decorateWriter(request *http.Request, writer io.Writer) (io.Writer, string) {
 	header := request.Header.Get(acceptEncodingHeader)
-	parts := strings.Split(header, ",")
-	for _, part := range parts {
+	parts := strings.SplitSeq(header, ",")
+	for part := range parts {
 		part = strings.TrimSpace(part)
 		if part == "gzip" || strings.HasPrefix(part, "gzip;") {
 			return gzip.NewWriter(writer), "gzip"

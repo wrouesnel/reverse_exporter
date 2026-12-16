@@ -1,7 +1,8 @@
 package config
 
 import (
-	"io/ioutil"
+	"os"
+
 	"reflect"
 
 	"github.com/mitchellh/mapstructure"
@@ -16,7 +17,7 @@ var (
 
 // loadDefaultConfigMap returns the config file which is embedded in the binary
 // and sets defaults.
-func loadDefaultConfigMap() map[string]interface{} {
+func loadDefaultConfigMap() map[string]any {
 	defaultConfig, err := loadConfigMap(DefaultConfigFile())
 	if err != nil {
 		// Panic because this should *never* happen
@@ -28,9 +29,9 @@ func loadDefaultConfigMap() map[string]interface{} {
 }
 
 // loadConfigMap unmarshals config bytes into the map for mapstructure.
-func loadConfigMap(configBytes []byte) (map[string]interface{}, error) {
+func loadConfigMap(configBytes []byte) (map[string]any, error) {
 	// Load the default config to setup the defaults
-	configMap := make(map[string]interface{})
+	configMap := make(map[string]any)
 	err := yaml.Unmarshal(configBytes, configMap)
 	if err != nil {
 		return configMap, errors.Wrapf(err, "loadConfigMap: yaml unmarshalling failed")
@@ -41,12 +42,12 @@ func loadConfigMap(configBytes []byte) (map[string]interface{}, error) {
 
 // configMapMerge merges config maps in favor of the right hand side.
 // Maps and nested maps are merged key-by-key, but lists will be replaced.
-func configMapMerge(left, right map[string]interface{}) {
+func configMapMerge(left, right map[string]any) {
 	if left == nil {
-		left = make(map[string]interface{})
+		left = make(map[string]any)
 	}
 	if right == nil {
-		right = make(map[string]interface{})
+		right = make(map[string]any)
 	}
 	for k, leftValue := range left {
 		// left key does not exist in right map
@@ -57,9 +58,9 @@ func configMapMerge(left, right map[string]interface{}) {
 		}
 		// does exist - check if this is a map type on the right
 		switch v := rightValue.(type) {
-		case map[string]interface{}:
+		case map[string]any:
 			// check if map on the left
-			leftValueMap, ok := leftValue.(map[string]interface{})
+			leftValueMap, ok := leftValue.(map[string]any)
 			if !ok {
 				// Not a value map on left.
 				break
@@ -74,8 +75,9 @@ func configMapMerge(left, right map[string]interface{}) {
 }
 
 // Decoder returns the decoder for config maps.
+//
 //nolint:exhaustruct
-func Decoder(target interface{}, allowUnused bool) (*mapstructure.Decoder, error) {
+func Decoder(target any, allowUnused bool) (*mapstructure.Decoder, error) {
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
 		ErrorUnused: !allowUnused,
 		DecodeHook:  mapstructure.ComposeDecodeHookFunc(MapStructureDecodeHookFunc(), mapstructure.TextUnmarshallerHookFunc()),
@@ -105,6 +107,7 @@ func LoadAndSanitizeConfig(configData []byte) (string, error) {
 }
 
 // Load loads a configuration file from the supplied bytes.
+//
 //nolint:forcetypeassert,cyclop
 func Load(configData []byte) (*Config, error) {
 	defaultMap := loadDefaultConfigMap()
@@ -128,37 +131,37 @@ func Load(configData []byte) (*Config, error) {
 	}
 
 	// Merge host defaults to all hosts
-	exporterDefaults := configMap["exporter_defaults"].(map[string]interface{})
+	exporterDefaults := configMap["exporter_defaults"].(map[string]any)
 
 	// Merge host service defaults to all services
-	for _, exporterIntf := range configMap["reverse_exporters"].([]interface{}) {
-		reverseExporter := exporterIntf.(map[string]interface{})
+	for _, exporterIntf := range configMap["reverse_exporters"].([]any) {
+		reverseExporter := exporterIntf.(map[string]any)
 
 		if _, ok := reverseExporter["http"]; ok {
-			for _, serviceIntf := range reverseExporter["http"].([]interface{}) {
-				service := serviceIntf.(map[string]interface{})
-				configMapMerge(exporterDefaults["http"].(map[string]interface{}), service)
+			for _, serviceIntf := range reverseExporter["http"].([]any) {
+				service := serviceIntf.(map[string]any)
+				configMapMerge(exporterDefaults["http"].(map[string]any), service)
 			}
 		}
 
 		if _, ok := reverseExporter["file"]; ok {
-			for _, serviceIntf := range reverseExporter["file"].([]interface{}) {
-				service := serviceIntf.(map[string]interface{})
-				configMapMerge(exporterDefaults["file"].(map[string]interface{}), service)
+			for _, serviceIntf := range reverseExporter["file"].([]any) {
+				service := serviceIntf.(map[string]any)
+				configMapMerge(exporterDefaults["file"].(map[string]any), service)
 			}
 		}
 
 		if _, ok := reverseExporter["exec"]; ok {
-			for _, serviceIntf := range reverseExporter["exec"].([]interface{}) {
-				service := serviceIntf.(map[string]interface{})
-				configMapMerge(exporterDefaults["exec"].(map[string]interface{}), service)
+			for _, serviceIntf := range reverseExporter["exec"].([]any) {
+				service := serviceIntf.(map[string]any)
+				configMapMerge(exporterDefaults["exec"].(map[string]any), service)
 			}
 		}
 
 		if _, ok := reverseExporter["exec_cached"]; ok {
-			for _, serviceIntf := range reverseExporter["exec_cached"].([]interface{}) {
-				service := serviceIntf.(map[string]interface{})
-				configMapMerge(exporterDefaults["exec_cached"].(map[string]interface{}), service)
+			for _, serviceIntf := range reverseExporter["exec_cached"].([]any) {
+				service := serviceIntf.(map[string]any)
+				configMapMerge(exporterDefaults["exec_cached"].(map[string]any), service)
 			}
 		}
 	}
@@ -177,7 +180,7 @@ func Load(configData []byte) (*Config, error) {
 }
 
 func LoadFromFile(filename string) (*Config, error) {
-	content, err := ioutil.ReadFile(filename)
+	content, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, errors.Wrapf(err, "LoadFromFile failed: %s", filename)
 	}
@@ -187,7 +190,7 @@ func LoadFromFile(filename string) (*Config, error) {
 // MapStructureDecoder is detected by MapStructureDecodeHookFunc to allow a type
 // to decode itself.
 type MapStructureDecoder interface {
-	MapStructureDecode(interface{}) error
+	MapStructureDecode(any) error
 }
 
 // MapStructureDecodeHookFunc returns a DecodeHookFunc that applies
@@ -197,7 +200,7 @@ func MapStructureDecodeHookFunc() mapstructure.DecodeHookFuncType {
 	return func(
 		f reflect.Type,
 		t reflect.Type,
-		data interface{}) (interface{}, error) {
+		data any) (any, error) {
 		result := reflect.New(t).Interface()
 		unmarshaller, ok := result.(MapStructureDecoder)
 		if !ok {

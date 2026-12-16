@@ -4,7 +4,7 @@ package metricproxy
 import (
 	"context"
 	"fmt"
-	"io/ioutil"
+
 	"os"
 
 	"github.com/wrouesnel/reverse_exporter/pkg/config"
@@ -27,7 +27,7 @@ type FileProxySuite struct{}
 var _ = Suite(&FileProxySuite{})
 
 func (s *FileProxySuite) TestFileProxy(c *C) {
-	tempMetrics, err := ioutil.TempFile("", "file_proxy_test")
+	tempMetrics, err := os.CreateTemp("", "file_proxy_test")
 	c.Assert(err, IsNil)
 
 	// Get the path to the test metrics
@@ -40,12 +40,10 @@ func (s *FileProxySuite) TestFileProxy(c *C) {
 
 	// Setup the test config
 	config := config.FileExporterConfig{
-		Path: filename,
-		Exporter: config.Exporter{
-			Name:      "test-file-exporter",
-			NoRewrite: false,
-			Labels:    nil,
-		},
+		Path:      filename,
+		Name:      "test-file-exporter",
+		NoRewrite: false,
+		Labels:    nil,
 	}
 
 	fileProxy := newFileProxy(&config)

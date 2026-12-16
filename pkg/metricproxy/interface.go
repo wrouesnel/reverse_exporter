@@ -33,6 +33,7 @@ type MetricProxy interface {
 }
 
 // NewMetricReverseProxy initializes a new reverse proxy from the given configuration.
+//
 //nolint:cyclop
 func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.Handler, error) {
 	log := zap.L().With(zap.String("path", reverseExporter.Path))

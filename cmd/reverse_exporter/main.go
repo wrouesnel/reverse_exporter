@@ -26,10 +26,10 @@ import (
 //nolint:gochecknoglobals
 var CLI struct {
 	Version   kong.VersionFlag `help:"Show version number"`
-	LogLevel  string           `help:"Logging Level" enum:"debug,info,warning,error" default:"info"`
-	LogFormat string           `help:"Logging format" enum:"console,json" default:"console"`
+	LogLevel  string           `default:"info"             enum:"debug,info,warning,error" help:"Logging Level"`
+	LogFormat string           `default:"console"          enum:"console,json"             help:"Logging format"`
 
-	ConfigFile string `help:"File to load poller config from" default:"reverse_exporter.yml"`
+	ConfigFile string `default:"reverse_exporter.yml" help:"File to load poller config from"`
 }
 
 func main() {

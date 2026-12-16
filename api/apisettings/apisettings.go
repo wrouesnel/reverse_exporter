@@ -8,7 +8,7 @@ import (
 
 const (
 // ReverseExporterLatestApi gives the current latest API string.
-//ReverseExporterLatestApi = "v1"
+// ReverseExporterLatestApi = "v1"
 )
 
 // APISettings holds http API specific parameters used to configure the web API.

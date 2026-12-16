@@ -10,8 +10,6 @@ import (
 
 	"github.com/pkg/errors"
 
-	"go.uber.org/zap"
-
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 	"github.com/wrouesnel/reverse_exporter/version"
@@ -39,7 +37,6 @@ type netProxy struct {
 	address            string
 	deadline           time.Duration
 	forwardQueryParams bool
-	log                *zap.Logger
 }
 
 // Scrape scrapes the underlying metric endpoint. values are URL parameters

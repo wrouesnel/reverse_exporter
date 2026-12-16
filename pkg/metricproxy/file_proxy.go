@@ -9,7 +9,6 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/hashicorp/errwrap"
-	"github.com/moby/moby/pkg/ioutils"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/prometheus/common/expfmt"
 )
@@ -42,7 +41,7 @@ func (fp *fileProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 	}
 
 	// Ensure weird file behavior doesn't leave multiple open processes
-	readCloser := ioutils.NewCancelReadCloser(ctx, metricFile)
+	readCloser := newCancelReadCloser(ctx, metricFile)
 	defer func() {
 		if err := readCloser.Close(); err != nil {
 			fp.log.Error("Error closing file", zap.Error(err))

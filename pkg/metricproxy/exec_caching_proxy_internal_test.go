@@ -4,7 +4,7 @@ package metricproxy
 import (
 	"context"
 	"fmt"
-	"io/ioutil"
+
 	"os"
 	"time"
 
@@ -40,7 +40,7 @@ func (s *ExecCachingProxySuite) SetUpSuite(c *C) {
 
 // initProxyScript sets up a dummy exec proxy config from a variable for us.
 func (s *ExecCachingProxySuite) initProxyScript(c *C, script string) config.ExecCachingExporterConfig {
-	f, err := ioutil.TempFile("", fmt.Sprintf("exec_caching_proxy_test_%s", c.TestName()))
+	f, err := os.CreateTemp("", fmt.Sprintf("exec_caching_proxy_test_%s", c.TestName()))
 	c.Assert(err, IsNil)
 
 	scriptPath := f.Name()
@@ -53,11 +53,9 @@ func (s *ExecCachingProxySuite) initProxyScript(c *C, script string) config.Exec
 		Command:      scriptPath,
 		Args:         []string{"foo", "bar"},
 		ExecInterval: model.Duration(time.Second * 1),
-		Exporter: config.Exporter{
-			Name:      "test_exec_proxy",
-			NoRewrite: false,
-			Labels:    nil,
-		},
+		Name:         "test_exec_proxy",
+		NoRewrite:    false,
+		Labels:       nil,
 	}
 
 	return exporterConfig
