@@ -19,7 +19,7 @@ type Config struct {
 }
 
 // BasicAuthConfig defines basic authentication credentials to accept on the web interface.
-// If Password is not set, then the credential set is ignored. The password is plaintext.
+// Both are required. The password is plaintext.
 type BasicAuthConfig struct {
 	Username string `mapstructure:"username,omitempty"` // Username to accept
 	Password string `mapstructure:"password,omitempty"` // Plain text password to accept

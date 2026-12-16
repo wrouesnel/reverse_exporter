@@ -159,6 +159,9 @@ func Load(configData []byte) (*Config, error) {
 	if err := decoder.Decode(configMap); err != nil {
 		return nil, errors.Wrap(err, "Load: second-pass config map decoding failed")
 	}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
 	return cfg, nil
 }
 

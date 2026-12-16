@@ -3,7 +3,9 @@ package reverse_exporter //nolint:revive,staticcheck // named for the binary, pe
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -28,6 +30,8 @@ import (
 )
 
 // Name is the name of this binary.
+var errRouteConflict = errors.New("route conflicts with another path")
+
 const Name = "reverse_exporter"
 
 // CLIConfig is the command line configuration parsed by kong.
@@ -131,31 +135,32 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 	router = api.NewAPIv1(apiConfig, router)
 
 	l.Debug("Begin initializing reverse proxy backends")
-	initializedPaths := make(map[string]http.Handler)
+	initializedPaths := make(map[string]struct{})
 	for _, reverseExporterConfig := range cfg.ReverseExporters {
-		reLog := l.With(zap.String("path", reverseExporterConfig.Path))
-		if reverseExporterConfig.Path == "" {
-			reLog.Error("Blank exporter paths are not allowed.")
-			return 1
-		}
+		routePath := apiConfig.WrapPath(reverseExporterConfig.Path)
+		reLog := l.With(zap.String("path", routePath))
 
-		if _, found := initializedPaths[reverseExporterConfig.Path]; found {
-			reLog.Error("Exporter paths must be unique. %s already exists.")
+		// Check the path as routed: /metrics and /metrics/ are the same route.
+		if _, found := initializedPaths[routePath]; found {
+			reLog.Error("Exporter paths must be unique")
 			return 1
 		}
 
 		proxyHandler, perr := metricproxy.NewMetricReverseProxy(ctx, reverseExporterConfig)
 		if perr != nil {
-			reLog.Error("Error initializing reverse proxy for path")
+			reLog.Error("Error initializing reverse proxy for path", zap.Error(perr))
 			return 1
 		}
 
-		router.Handler("GET", apiConfig.WrapPath(reverseExporterConfig.Path), proxyHandler)
+		if err := addRoute(router, routePath, proxyHandler); err != nil {
+			reLog.Error("Can't serve an exporter at this path", zap.Error(err))
+			return 1
+		}
 
-		initializedPaths[reverseExporterConfig.Path] = proxyHandler
+		initializedPaths[routePath] = struct{}{}
 	}
 	l.Debug("Finished initializing reverse proxy backends")
-	l.Info("Initializsed backends")
+	l.Info("Initialized backends")
 
 	l.Info("Starting HTTP server")
 	webCtx, webCancel := context.WithCancel(ctx)
@@ -189,12 +194,28 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 		}
 	}()
 	<-webCtx.Done()
+	// Stop serving: close idle and in-flight connections, then the listeners.
+	if err := server.Close(); err != nil {
+		l.Warn("Error closing HTTP server during shutdown", zap.Error(err))
+	}
 	for _, listener := range listeners {
-		if err := listener.Close(); err != nil {
+		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 			l.Warn("Error closing listener during shutdown", zap.Error(err))
 		}
 	}
 
 	l.Info("Exiting")
 	return 0
+}
+
+// addRoute registers handler at path, returning the router's complaint about a
+// path which conflicts with another route instead of panicking.
+func addRoute(router *httprouter.Router, path string, handler http.Handler) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("%w: %v", errRouteConflict, r)
+		}
+	}()
+	router.Handler(http.MethodGet, path, handler)
+	return nil
 }

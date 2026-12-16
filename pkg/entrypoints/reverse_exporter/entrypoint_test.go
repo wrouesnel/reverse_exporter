@@ -291,3 +291,27 @@ func TestShippedConfigsStart(t *testing.T) {
 		})
 	}
 }
+
+func TestConflictingPathsFailCleanly(t *testing.T) {
+	t.Parallel()
+	for name, paths := range map[string][2]string{
+		"trailing slash":    {"/metrics", "/metrics/"},
+		"nested under path": {"/a", "/a/"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			configPath := writeFile(t, t.TempDir(), "config.yml", fmt.Sprintf(`
+web:
+  listen:
+    - tcp://%s
+reverse_exporters:
+- path: %s
+- path: %s
+`, freeAddr(t), paths[0], paths[1]))
+			exitCode, _, _ := runEntrypoint(t.Context(), t, "--config-file", configPath)
+			if exitCode != 1 {
+				t.Fatalf("exit code %d, want 1", exitCode)
+			}
+		})
+	}
+}
