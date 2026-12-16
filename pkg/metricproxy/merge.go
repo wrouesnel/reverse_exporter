@@ -31,7 +31,8 @@ type backendResult struct {
 // mergeMetricFamilies combines the backends' metric families into one family per
 // metric name, adds the reverse_exporter_up gauge, and returns them sorted by name.
 // Families whose type conflicts with an earlier family of the same name are dropped
-// (and logged). Identical series in the result are an error: the endpoint would
+// (and logged). A backend whose own output repeats a series is reported down.
+// Identical series from different backends are an error: the endpoint would
 // otherwise serve samples Prometheus rejects.
 func mergeMetricFamilies(log *zap.Logger, results []backendResult) ([]*dto.MetricFamily, error) {
 	byName := make(map[string]*dto.MetricFamily)
@@ -67,6 +68,11 @@ func mergeMetricFamilies(log *zap.Logger, results []backendResult) ([]*dto.Metri
 	}
 	for _, result := range results {
 		upValue := 1.0
+		if result.err == nil {
+			// A backend repeating a series is broken by itself: report it down
+			// rather than failing the whole endpoint.
+			result.err = checkDuplicateSeries(familiesByName(result.mfs))
+		}
 		if result.err != nil {
 			upValue = 0
 			log.Error("Error while scraping backend handler for endpoint",
@@ -122,4 +128,20 @@ func seriesKey(metric *dto.Metric) string {
 	}
 	sort.Strings(pairs)
 	return strings.Join(pairs, ",")
+}
+
+// familiesByName groups one backend's metrics by family name, as merging will.
+func familiesByName(mfs []*dto.MetricFamily) map[string]*dto.MetricFamily {
+	byName := make(map[string]*dto.MetricFamily, len(mfs))
+	for _, mf := range mfs {
+		if existing, found := byName[mf.GetName()]; found {
+			byName[mf.GetName()] = &dto.MetricFamily{
+				Name:   mf.Name,
+				Metric: append(append([]*dto.Metric(nil), existing.GetMetric()...), mf.GetMetric()...),
+			}
+			continue
+		}
+		byName[mf.GetName()] = mf
+	}
+	return byName
 }

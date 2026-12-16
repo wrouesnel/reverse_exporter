@@ -71,9 +71,22 @@ func TestMergeDropsEmptyFamiliesAndSorts(t *testing.T) {
 	}
 }
 
-func TestMergeDetectsDuplicatesWithinOneExporter(t *testing.T) {
+func TestMergeReportsBackendWithDuplicatesDown(t *testing.T) {
+	merged, err := mergeMetricFamilies(zap.NewNop(), []backendResult{
+		{name: "a", mfs: []*dto.MetricFamily{gaugeFamily("m", "x"), gaugeFamily("m", "x")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(merged) != 1 || merged[0].GetName() != upMetricName || merged[0].Metric[0].GetGauge().GetValue() != 0 {
+		t.Fatalf("backend repeating a series should be reported down, got %v", merged)
+	}
+}
+
+func TestMergeDetectsDuplicatesAcrossExporters(t *testing.T) {
 	_, err := mergeMetricFamilies(zap.NewNop(), []backendResult{
-		{name: "a", mfs: []*dto.MetricFamily{gaugeFamily("m", "x", "x")}},
+		{name: "a", mfs: []*dto.MetricFamily{gaugeFamily("m", "x")}},
+		{name: "b", mfs: []*dto.MetricFamily{gaugeFamily("m", "x")}},
 	})
 	if !errors.Is(err, ErrDuplicateSeries) || !strings.Contains(err.Error(), `m{l="x"}`) {
 		t.Fatalf("got %v", err)
@@ -81,8 +94,8 @@ func TestMergeDetectsDuplicatesWithinOneExporter(t *testing.T) {
 }
 
 func TestMergeUpMetricCollision(t *testing.T) {
-	// An upstream reverse_exporter's own up series are relabelled with the outer
-	// exporter's name, which collides with the outer up series for that exporter.
+	// A backend's own reverse_exporter_up series can't take the place of the one
+	// reported for the backend itself.
 	upstreamUp := gaugeFamily(upMetricName)
 	upstreamUp.Metric = []*dto.Metric{{
 		Label: []*dto.LabelPair{{Name: proto.String(reverseProxyNameLabel), Value: proto.String("outer")}},

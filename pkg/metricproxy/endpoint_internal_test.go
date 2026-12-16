@@ -195,13 +195,60 @@ func TestEndpointLabels(t *testing.T) {
 	}
 }
 
-func TestEndpointOverridesUpstreamExporterName(t *testing.T) {
-	// A reverse_exporter behind another one: the outer name wins.
-	srv, _ := staticBackend(t, "# TYPE m gauge\nm{exporter_name=\"inner\"} 1\n")
+func TestEndpointNestsUpstreamExporterName(t *testing.T) {
+	// Metrics from a reverse_exporter behind this one keep their inner name, nested
+	// under the outer one.
+	srv, _ := staticBackend(t, "# TYPE m gauge\nm{exporter_name=\"inner\"} 1\nm 2\n")
 	handler := newEndpoint(t, &config.ExportersConfig{HTTPExporters: []*config.HTTPExporterConfig{httpExporter("outer", srv.URL)}})
 	_, body := get(t, handler, "/metrics", nil)
-	if !strings.Contains(body, `m{exporter_name="outer"} 1`) {
-		t.Fatalf("exporter_name not overridden:\n%s", body)
+	if !strings.Contains(body, `m{exporter_name="outer/inner"} 1`) || !strings.Contains(body, `m{exporter_name="outer"} 2`) {
+		t.Fatalf("exporter_name not nested:\n%s", body)
+	}
+}
+
+// TestEndpointChained serves a reverse_exporter endpoint through another one.
+func TestEndpointChained(t *testing.T) {
+	a, _ := staticBackend(t, commonMetrics)
+	b, _ := staticBackend(t, commonMetrics)
+	inner := httptest.NewServer(newEndpoint(t, &config.ExportersConfig{HTTPExporters: []*config.HTTPExporterConfig{
+		httpExporter("a", a.URL), httpExporter("b", b.URL),
+	}}))
+	t.Cleanup(inner.Close)
+	outer := newEndpoint(t, &config.ExportersConfig{HTTPExporters: []*config.HTTPExporterConfig{httpExporter("inner", inner.URL)}})
+
+	code, body := get(t, outer, "/metrics", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	parseStrict(t, body)
+	for _, line := range []string{
+		`go_goroutines{exporter_name="inner/a"} 7`,
+		`go_goroutines{exporter_name="inner/b"} 7`,
+		`reverse_exporter_up{exporter_name="inner"} 1`,
+		`reverse_exporter_up{exporter_name="inner/a"} 1`,
+		`reverse_exporter_up{exporter_name="inner/b"} 1`,
+	} {
+		if !strings.Contains(body, line+"\n") {
+			t.Errorf("missing %q in:\n%s", line, body)
+		}
+	}
+}
+
+// A backend repeating a series is reported down; the others are still served.
+func TestEndpointBackendWithDuplicateSeries(t *testing.T) {
+	good, _ := staticBackend(t, commonMetrics)
+	broken, _ := staticBackend(t, "# TYPE foo gauge\nfoo{a=\"1\"} 1\nfoo{a=\"1\"} 2\n")
+	handler := newEndpoint(t, &config.ExportersConfig{HTTPExporters: []*config.HTTPExporterConfig{
+		httpExporter("good", good.URL), httpExporter("broken", broken.URL),
+	}})
+	code, body := get(t, handler, "/metrics", nil)
+	if code != http.StatusOK {
+		t.Fatalf("status %d: %s", code, body)
+	}
+	parseStrict(t, body)
+	if !strings.Contains(body, `reverse_exporter_up{exporter_name="broken"} 0`) || strings.Contains(body, "foo{") ||
+		!strings.Contains(body, `go_goroutines{exporter_name="good"} 7`) {
+		t.Fatalf("unexpected output:\n%s", body)
 	}
 }
 

@@ -42,6 +42,10 @@ func decodeMetrics(reader io.Reader, format expfmt.Format) ([]*dto.MetricFamily,
 	return mfs, merr
 }
 
+// exporterNameSeparator joins nested exporter names: a metric from exporter "inner"
+// of a reverse_exporter proxied as "outer" is labelled exporter_name="outer/inner".
+const exporterNameSeparator = "/"
+
 // rewriteMetrics adds the given labelset to all metrics in the given metricFamily's.
 func rewriteMetrics(labels model.LabelSet, mfs []*dto.MetricFamily) {
 	// Loop through all metric families
@@ -57,6 +61,14 @@ func rewriteMetrics(labels model.LabelSet, mfs []*dto.MetricFamily) {
 			}
 			// Merge the input set with the additional set
 			outputSet := sourceSet.Merge(labels)
+			// A metric which already carries an exporter_name came through another
+			// reverse_exporter: nest its name under ours, so series from different
+			// inner exporters stay distinct.
+			if outerName, rewriting := labels[reverseProxyNameLabel]; rewriting {
+				if innerName := sourceSet[reverseProxyNameLabel]; innerName != "" {
+					outputSet[reverseProxyNameLabel] = outerName + exporterNameSeparator + innerName
+				}
+			}
 			// Convert the label set back to labelPairs and attach to the Metric
 			outputPairs := make([]*dto.LabelPair, 0)
 			for n, v := range outputSet {
