@@ -71,6 +71,15 @@ If two exporters on one endpoint produce identical series (for example two
 endpoint returns HTTP 500 naming the duplicated series rather than serving
 samples Prometheus would reject.
 
+When Prometheus sends its scrape timeout (the `X-Prometheus-Scrape-Timeout-Seconds`
+header, which it always does), every exporter has to answer within 90% of it;
+exporters which don't are reported with `reverse_exporter_up` 0 so the rest of the
+scrape still arrives in time.
+
+The container image is built `FROM scratch`: it has no shell, so `exec` and
+`exec_cached` scripts need an image of your own built on top of one with the
+interpreters they use.
+
 # Hacking
 
 To get started with the repository run `go run mage.go autogen` to configure

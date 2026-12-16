@@ -4,18 +4,32 @@
 web:
   # timeout to receive headers from connections - prevent Slow Loris
   read_header_timeout: 1s
-  # list of addresses to listen on
+  # prefix for every endpoint path below: with /prefix, the /metrics endpoint
+  # is served at /prefix/metrics. Must start with /.
+  context_path: ""
+  # list of addresses to listen on. Each address can only be used once.
   listen:
-    # open a Unix socket file on /var/run/server
+    # open a Unix socket file on /var/run/server.socket
     - unix:///var/run/server.socket
     # listen on tcp port 9998.
     - tcp://0.0.0.0:9998
-    # listen on port 9998 with TLS
-    - tcps://0.0.0.0:9998?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem
-    # listen on Unix socket file on /var/run/server with TLS
-    - unixs:///var/run/server.socket?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem
-    # listen on 9998 with TLS and TLS client auth
-    - tcps://0.0.0.0:9998?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem&tlsclientca=/path/to/cert
+    # listen on port 9443 with TLS
+    - tcps://0.0.0.0:9443?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem
+    # listen on a Unix socket file with TLS
+    - unixs:///var/run/server-tls.socket?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem
+    # listen on 9444 with TLS and TLS client auth
+    - tcps://0.0.0.0:9444?tlscert=/path/to/file/in/pem/format.crt&tlskey=/path/to/file/in/pem/format.pem&tlsclientca=/path/to/cert
+
+# Defaults for every exporter of each type, applied unless the exporter sets the
+# option itself. Maps (such as labels) are merged key by key.
+exporter_defaults:
+  http:
+    # the built-in default
+    timeout: 1s
+  file: {}
+  exec: {}
+  exec_cached:
+    exec_interval: 30s
 
 # Each item in the list is the name of a url subpath to combine exporters under.
 reverse_exporters:
@@ -23,7 +37,8 @@ reverse_exporters:
 # /metrics endpoint for appliance-like environments which may contain multiple
 # exporters.
 - path: /metrics
-  # auth_type configures password protection on the endpoint
+  # auth configures password protection on the endpoint. Every entry needs a
+  # username and a password.
   auth:
     basic_auth:
       - username: root
