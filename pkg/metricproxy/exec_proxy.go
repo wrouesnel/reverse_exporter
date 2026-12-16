@@ -39,22 +39,28 @@ const scriptWaitDelay = time.Second
 // runScript runs a metric script to completion and decodes its output. The script
 // runs in its own process group, which is killed when the script exits or ctx
 // ends, so children the script started can't keep it, or its output, alive.
-func runScript(ctx context.Context, command string, args []string) ([]*dto.MetricFamily, error) {
+func runScript(ctx context.Context, command string, args []string, maxBytes int64) ([]*dto.MetricFamily, error) {
+	// Output over maxBytes stops the script, through the same path as cancellation.
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
 	cmd := exec.CommandContext(ctx, command, args...) //nolint:gosec
 	setProcessGroup(cmd)
 	cmd.WaitDelay = scriptWaitDelay
+	var output bytes.Buffer
+	cmd.Stdout = limitWriter(&output, maxBytes, cancel)
 
-	output, err := cmd.Output()
+	err := cmd.Run()
 	// A run ends with the script: anything it left running in the background
 	// would otherwise pile up, one more per scrape.
 	killProcessGroup(cmd)
-	if ctxErr := ctx.Err(); ctxErr != nil {
+	if ctx.Err() != nil {
 		return nil, fmt.Errorf("metric script stopped: %w", context.Cause(ctx))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("metric script failed: %w", err)
 	}
-	mfs, err := decodeMetrics(bytes.NewReader(output), expfmt.NewFormat(expfmt.TypeTextPlain))
+	mfs, err := decodeMetrics(&output, expfmt.NewFormat(expfmt.TypeTextPlain))
 	if err != nil {
 		return nil, fmt.Errorf("metric decoding from script output failed: %w", err)
 	}
@@ -80,6 +86,7 @@ type execRun struct {
 type execProxy struct {
 	commandPath string
 	arguments   []string
+	maxBytes    int64
 	ctx         context.Context //nolint:containedctx // lifetime of the proxy
 
 	mtx     sync.Mutex
@@ -93,6 +100,7 @@ func newExecProxy(ctx context.Context, config *config.ExecExporterConfig) *execP
 	return &execProxy{
 		commandPath: config.Command,
 		arguments:   config.Args,
+		maxBytes:    config.MaxResponseBytes,
 		ctx:         ctx,
 		log:         zap.L().With(zap.String("exporter_name", config.Name)),
 	}
@@ -117,7 +125,7 @@ func (ep *execProxy) join() *execRun {
 			<-previous.done
 		}
 		ep.log.Debug("Executing metric script")
-		mfs, err := runScript(runCtx, ep.commandPath, ep.arguments)
+		mfs, err := runScript(runCtx, ep.commandPath, ep.arguments, ep.maxBytes)
 		if err != nil {
 			ep.log.Error("Metric script run failed", zap.Error(err))
 		}
@@ -175,6 +183,7 @@ type execCachingProxy struct {
 	commandPath  string
 	arguments    []string
 	execInterval time.Duration
+	maxBytes     int64
 
 	lastResult    []*dto.MetricFamily
 	lastErr       error
@@ -193,6 +202,7 @@ func newExecCachingProxy(ctx context.Context, config *config.ExecCachingExporter
 		commandPath:  config.Command,
 		arguments:    config.Args,
 		execInterval: time.Duration(config.ExecInterval),
+		maxBytes:     config.MaxResponseBytes,
 
 		lastResult:    make([]*dto.MetricFamily, 0),
 		resultReadyCh: rdyCh,
@@ -211,7 +221,7 @@ func (ecp *execCachingProxy) runOnce(ctx context.Context) ([]*dto.MetricFamily, 
 	runCtx, cancel := context.WithTimeoutCause(ctx, ecp.execInterval,
 		fmt.Errorf("%w: ran longer than exec_interval %s", ErrExecTimedOut, ecp.execInterval))
 	defer cancel()
-	return runScript(runCtx, ecp.commandPath, ecp.arguments)
+	return runScript(runCtx, ecp.commandPath, ecp.arguments, ecp.maxBytes)
 }
 
 func (ecp *execCachingProxy) execer(ctx context.Context, rdyCh chan<- struct{}) {

@@ -37,6 +37,7 @@ type netProxy struct {
 	address            string
 	deadline           time.Duration
 	forwardQueryParams bool
+	maxBytes           int64
 }
 
 // Scrape scrapes the underlying metric endpoint. values are URL parameters
@@ -51,7 +52,7 @@ func (mrp *netProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 		requestValues = values
 	}
 
-	mfs, err := scrape(childCtx, mrp.deadline, mrp.address, requestValues)
+	mfs, err := scrape(childCtx, mrp.deadline, mrp.address, requestValues, mrp.maxBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -59,7 +60,7 @@ func (mrp *netProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 }
 
 // scrape decodes MetricFamily's from the wire format, and returns them ready to be proxied.
-func scrape(ctx context.Context, deadline time.Duration, address string, values url.Values) ([]*dto.MetricFamily, error) {
+func scrape(ctx context.Context, deadline time.Duration, address string, values url.Values, maxBytes int64) ([]*dto.MetricFamily, error) {
 	req, err := http.NewRequest(http.MethodGet, address, nil)
 	if err != nil {
 		return nil, errors.Wrapf(err, "creating HTTP request failed")
@@ -100,6 +101,6 @@ func scrape(ctx context.Context, deadline time.Duration, address string, values 
 		return nil, errors.Wrapf(ErrNetProxyScrapeError, "server returned HTTP status %s", resp.Status)
 	}
 
-	mfs, err := decodeMetrics(resp.Body, expfmt.ResponseFormat(resp.Header))
+	mfs, err := decodeMetrics(limitReader(resp.Body, maxBytes), expfmt.ResponseFormat(resp.Header))
 	return mfs, err
 }

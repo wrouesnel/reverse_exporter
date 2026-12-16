@@ -82,6 +82,9 @@ func (c *Config) Validate() error {
 			if base.Name == "" {
 				return invalid("path %s: every exporter needs a name", reverseExporter.Path)
 			}
+			if base.MaxResponseBytes < 0 {
+				return invalid("exporter %q: max_response_bytes can't be negative", base.Name)
+			}
 			if err := validateLabels(base.Name, base.Labels); err != nil {
 				return err
 			}

@@ -61,6 +61,10 @@ reverse_exporters:
       # same name on the exporter's own metrics are overridden.
       labels:
         node_uuid: some.special.identifier
+      # max_response_bytes caps how much is read from the exporter per scrape
+      # (HTTP body, file or script output). An exporter over it is reported down.
+      # 0, the default, is unlimited.
+      max_response_bytes: 16777216
     # metrics from jobs inside a container can be easily included provided they are
     # in the text exposition format. Just give the path of the file.
     file:

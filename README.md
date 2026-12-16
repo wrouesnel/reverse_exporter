@@ -29,7 +29,9 @@ exporters should be presented as a single "instance" to a Prometheus server.
 The reverse_exporter logically decodes its target exporters on each scrape, allowing them to be 
 presented as unique metrics to Prometheus. It appends a new label (enforced to be unique) of `exporter_name`
 to each metric so name-colliding metrics from internal exporters can be differentiated (i.e. since most Prometheus
-exporters export their own process information as a part of their metrics). Metrics with the same name from
+exporters export their own process information as a part of their metrics). If a metric already has an
+`exporter_name` (because it came through another reverse_exporter), the names are nested:
+exporter `inner` behind an exporter named `outer` becomes `exporter_name="outer/inner"`. Metrics with the same name from
 different exporters are merged into one metric family, so the output is valid exposition format.
 
 Each endpoint also reports `reverse_exporter_up{exporter_name="..."}`: 1 if that exporter's scrape
@@ -69,16 +71,24 @@ exporters time out after 1s (see [`pkg/config/default_config.yml`](pkg/config/de
 If two exporters on one endpoint produce identical series (for example two
 `no_rewrite` exporters exposing the same metric with the same labels), the
 endpoint returns HTTP 500 naming the duplicated series rather than serving
-samples Prometheus would reject.
+samples Prometheus would reject. An exporter whose own output repeats a series
+is reported with `reverse_exporter_up` 0 and the rest of the endpoint is served.
 
 When Prometheus sends its scrape timeout (the `X-Prometheus-Scrape-Timeout-Seconds`
 header, which it always does), every exporter has to answer within 90% of it;
 exporters which don't are reported with `reverse_exporter_up` 0 so the rest of the
 scrape still arrives in time.
 
-The container image is built `FROM scratch`: it has no shell, so `exec` and
-`exec_cached` scripts need an image of your own built on top of one with the
-interpreters they use.
+The container image is built `FROM scratch` and runs as `nobody` (65534). It has no
+shell, so `exec` and `exec_cached` scripts need an image of your own built on top
+of one with the interpreters they use. Run it with `--user 0` if it has to read
+files, or create sockets, that only root can.
+
+Output from exporters is unbounded by default. Set `max_response_bytes` on an
+exporter, or for every exporter of a type under `exporter_defaults`, to cap how much
+of its HTTP body, file or script output is read per scrape: an exporter over the
+limit is reported with `reverse_exporter_up` 0. Merging uses roughly 40 times the
+size of the metrics text in memory.
 
 # Hacking
 

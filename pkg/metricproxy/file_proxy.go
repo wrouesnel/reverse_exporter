@@ -20,12 +20,14 @@ var _ MetricProxy = &fileProxy{}
 // of text-formatted metrics from disk (similar to the node_exporter textfile collector).
 type fileProxy struct {
 	filePath string
+	maxBytes int64
 	log      *zap.Logger
 }
 
 func newFileProxy(config *config.FileExporterConfig) *fileProxy {
 	return &fileProxy{
 		filePath: config.Path,
+		maxBytes: config.MaxResponseBytes,
 		log:      zap.L(),
 	}
 }
@@ -48,7 +50,7 @@ func (fp *fileProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 		}
 	}()
 
-	mfs, derr := decodeMetrics(readCloser, expfmt.FmtText)
+	mfs, derr := decodeMetrics(limitReader(readCloser, fp.maxBytes), expfmt.FmtText)
 	if derr != nil {
 		return retMetrics, errwrap.Wrap(ErrFileProxyScrapeError, derr)
 	}

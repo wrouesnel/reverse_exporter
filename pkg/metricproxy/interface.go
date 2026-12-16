@@ -82,6 +82,7 @@ func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseE
 				address:            e.Address,
 				deadline:           time.Duration(e.Timeout),
 				forwardQueryParams: e.ForwardURLParams,
+				maxBytes:           e.MaxResponseBytes,
 			}
 		default:
 			eLog.Error("Unknown proxy configuration item found", zap.String("type", fmt.Sprintf("%T", e)))

@@ -28,5 +28,9 @@ COPY /reverse_exporter.yml /config/reverse_exporter.yml
 # without other arguments.
 WORKDIR /config
 
+# Run unprivileged (nobody). Override with --user 0 if the exporter needs to read
+# files, or create sockets, that only root can.
+USER 65534:65534
+
 ENTRYPOINT ["/bin/reverse_exporter"]
 CMD ["--log-format=json"]

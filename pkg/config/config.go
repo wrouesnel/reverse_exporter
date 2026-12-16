@@ -92,6 +92,10 @@ type Exporter struct {
 	NoRewrite bool `mapstructure:"no_rewrite"`
 	// Labels are additional key-value labels which should be statically added to all metrics
 	Labels map[string]string `mapstructure:"labels"`
+	// MaxResponseBytes limits how much output is read from the exporter on each
+	// scrape (HTTP body, file or script output); an exporter producing more is
+	// reported down. 0 means unlimited.
+	MaxResponseBytes int64 `mapstructure:"max_response_bytes"`
 }
 
 // GetBaseExporter returns the common exporter parameters of an exporter.
