@@ -34,9 +34,10 @@ type MetricProxy interface {
 }
 
 // NewMetricReverseProxy initializes a new reverse proxy from the given configuration.
+// Scripts its exporters run are stopped when ctx ends.
 //
 //nolint:cyclop
-func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.Handler, error) {
+func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseExporterConfig) (http.Handler, error) {
 	log := zap.L().With(zap.String("path", reverseExporter.Path))
 
 	// Initialize a basic reverse proxy
@@ -68,13 +69,13 @@ func NewMetricReverseProxy(reverseExporter *config.ReverseExporterConfig) (http.
 			newExporter = newFileProxy(e)
 		case *config.ExecExporterConfig:
 			eLog.Debug("Adding new exec reverseExporter proxy")
-			newExporter = newExecProxy(e)
+			newExporter = newExecProxy(ctx, e)
 		case *config.ExecCachingExporterConfig:
 			if e.ExecInterval <= 0 {
 				return nil, errors.Wrapf(ErrInvalidExecInterval, "exporter %q", baseExporter.Name)
 			}
 			eLog.Debug("Adding new caching exec reverseExporter proxy")
-			newExporter = newExecCachingProxy(e)
+			newExporter = newExecCachingProxy(ctx, e)
 		case *config.HTTPExporterConfig:
 			eLog.Debug("Adding new http reverseExporter proxy")
 			newExporter = &netProxy{

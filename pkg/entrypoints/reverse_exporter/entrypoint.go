@@ -144,7 +144,7 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 			return 1
 		}
 
-		proxyHandler, perr := metricproxy.NewMetricReverseProxy(reverseExporterConfig)
+		proxyHandler, perr := metricproxy.NewMetricReverseProxy(ctx, reverseExporterConfig)
 		if perr != nil {
 			reLog.Error("Error initializing reverse proxy for path")
 			return 1

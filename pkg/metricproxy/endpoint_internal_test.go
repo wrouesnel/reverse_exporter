@@ -43,7 +43,7 @@ func httpExporter(name, address string) *config.HTTPExporterConfig {
 
 func newEndpoint(t *testing.T, exporters *config.ExportersConfig) http.Handler {
 	t.Helper()
-	handler, err := NewMetricReverseProxy(&config.ReverseExporterConfig{Path: "/metrics", Exporters: exporters})
+	handler, err := NewMetricReverseProxy(t.Context(), &config.ReverseExporterConfig{Path: "/metrics", Exporters: exporters})
 	if err != nil {
 		t.Fatalf("NewMetricReverseProxy: %v", err)
 	}
@@ -227,7 +227,7 @@ func TestEndpointConfigErrors(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := NewMetricReverseProxy(&config.ReverseExporterConfig{Path: "/metrics", Exporters: tc.exporters})
+			_, err := NewMetricReverseProxy(t.Context(), &config.ReverseExporterConfig{Path: "/metrics", Exporters: tc.exporters})
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
 			}
@@ -300,7 +300,7 @@ func TestEndpointNegotiatesFormat(t *testing.T) {
 
 func TestEndpointBasicAuth(t *testing.T) {
 	srv, _ := staticBackend(t, commonMetrics)
-	handler, err := NewMetricReverseProxy(&config.ReverseExporterConfig{
+	handler, err := NewMetricReverseProxy(t.Context(), &config.ReverseExporterConfig{
 		Path:      "/metrics",
 		Auth:      &config.AuthConfig{BasicAuthCredentials: []config.BasicAuthConfig{{Username: "u", Password: "p"}}},
 		Exporters: &config.ExportersConfig{HTTPExporters: []*config.HTTPExporterConfig{httpExporter("a", srv.URL)}},
@@ -356,11 +356,30 @@ func TestEndpointConcurrentExecScrapes(t *testing.T) {
 }
 
 func TestEndpointWithoutExporters(t *testing.T) {
-	handler, err := NewMetricReverseProxy(&config.ReverseExporterConfig{Path: "/metrics"})
+	handler, err := NewMetricReverseProxy(t.Context(), &config.ReverseExporterConfig{Path: "/metrics"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if code, body := get(t, handler, "/metrics", nil); code != http.StatusOK || body != "" {
 		t.Fatalf("got %d %q", code, body)
+	}
+}
+
+// A backend slower than Prometheus's scrape timeout is reported down in time for
+// the rest of the scrape to be served.
+func TestEndpointHonoursScrapeTimeout(t *testing.T) {
+	good, _ := staticBackend(t, commonMetrics)
+	handler := newEndpoint(t, &config.ExportersConfig{
+		HTTPExporters: []*config.HTTPExporterConfig{httpExporter("good", good.URL)},
+		ExecExporters: []*config.ExecExporterConfig{{Exporter: config.Exporter{Name: "slow"}, Command: writeScript(t, "sleep 10\n")}},
+	})
+	start := time.Now()
+	code, body := get(t, handler, "/metrics", http.Header{"X-Prometheus-Scrape-Timeout-Seconds": {"1"}})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("scrape took %s despite a 1s scrape timeout", elapsed)
+	}
+	if code != http.StatusOK || !strings.Contains(body, `reverse_exporter_up{exporter_name="slow"} 0`) ||
+		!strings.Contains(body, `go_goroutines{exporter_name="good"} 7`) {
+		t.Fatalf("got %d:\n%s", code, body)
 	}
 }

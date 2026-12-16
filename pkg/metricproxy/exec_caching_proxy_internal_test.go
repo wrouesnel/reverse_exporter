@@ -65,7 +65,7 @@ func (s *ExecCachingProxySuite) TestExecCachingProxy(c *C) {
 	exporterConfig := s.initProxyScript(c, timestampingExecProxyScript)
 	defer os.Remove(exporterConfig.Command)
 
-	execProxy := newExecCachingProxy(&exporterConfig)
+	execProxy := newExecCachingProxy(context.Background(), &exporterConfig)
 	c.Assert(execProxy, Not(IsNil))
 	c.Check(execProxy.log, Not(IsNil))
 	c.Check(execProxy.arguments, DeepEquals, exporterConfig.Args)

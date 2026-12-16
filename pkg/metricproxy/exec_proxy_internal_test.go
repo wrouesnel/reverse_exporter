@@ -64,7 +64,7 @@ func (s *ExecProxySuite) TestExecProxy(c *C) {
 	exporterConfig := s.initProxyScript(c, execProxyScript)
 	defer os.Remove(exporterConfig.Command)
 
-	execProxy := newExecProxy(&exporterConfig)
+	execProxy := newExecProxy(context.Background(), &exporterConfig)
 	c.Assert(execProxy, Not(IsNil))
 	c.Check(execProxy.log, Not(IsNil))
 	c.Check(execProxy.arguments, DeepEquals, exporterConfig.Args)
@@ -82,7 +82,7 @@ func (s *ExecProxySuite) TestExecProxyWithBrokenScript(c *C) {
 	exporterConfig := s.initProxyScript(c, brokenExecProxyScript)
 	defer os.Remove(exporterConfig.Command)
 
-	execProxy := newExecProxy(&exporterConfig)
+	execProxy := newExecProxy(context.Background(), &exporterConfig)
 	c.Assert(execProxy, Not(IsNil))
 	c.Check(execProxy.log, Not(IsNil))
 	c.Check(execProxy.arguments, DeepEquals, exporterConfig.Args)
@@ -103,7 +103,7 @@ func (s *ExecProxySuite) TestExecProxyWithNeverendingScript(c *C) {
 	cmdFile, rerr := os.ReadFile(exporterConfig.Command)
 	c.Assert(rerr, IsNil)
 
-	execProxy := newExecProxy(&exporterConfig)
+	execProxy := newExecProxy(context.Background(), &exporterConfig)
 	c.Assert(execProxy, Not(IsNil))
 	c.Check(execProxy.log, Not(IsNil))
 	c.Check(execProxy.arguments, DeepEquals, exporterConfig.Args)
@@ -124,7 +124,7 @@ func (s *ExecProxySuite) TestExecProxyQueuesCorrectly(c *C) {
 	cmdFile, rerr := os.ReadFile(exporterConfig.Command)
 	c.Assert(rerr, IsNil)
 
-	execProxy := newExecProxy(&exporterConfig)
+	execProxy := newExecProxy(context.Background(), &exporterConfig)
 	c.Assert(execProxy, Not(IsNil))
 	c.Check(execProxy.log, Not(IsNil))
 	c.Check(execProxy.arguments, DeepEquals, exporterConfig.Args)

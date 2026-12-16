@@ -284,7 +284,7 @@ func TestShippedConfigsStart(t *testing.T) {
 				t.Fatalf("load: %v", err)
 			}
 			for _, re := range cfg.ReverseExporters {
-				if _, err := metricproxy.NewMetricReverseProxy(re); err != nil {
+				if _, err := metricproxy.NewMetricReverseProxy(t.Context(), re); err != nil {
 					t.Errorf("endpoint %s: %v", re.Path, err)
 				}
 			}

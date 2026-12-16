@@ -16,7 +16,7 @@ import (
 
 func cachedProxy(t *testing.T, script string, interval time.Duration) *execCachingProxy {
 	t.Helper()
-	return newExecCachingProxy(&config.ExecCachingExporterConfig{
+	return newExecCachingProxy(t.Context(), &config.ExecCachingExporterConfig{
 		Exporter:     config.Exporter{Name: "cached"},
 		Command:      writeScript(t, script),
 		ExecInterval: model.Duration(interval),
