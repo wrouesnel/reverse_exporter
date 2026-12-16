@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/wrouesnel/reverse_exporter/pkg/config"
-	"go.uber.org/zap"
 
 	"github.com/hashicorp/errwrap"
 	dto "github.com/prometheus/client_model/go"
@@ -21,14 +20,12 @@ var _ MetricProxy = &fileProxy{}
 type fileProxy struct {
 	filePath string
 	maxBytes int64
-	log      *zap.Logger
 }
 
 func newFileProxy(config *config.FileExporterConfig) *fileProxy {
 	return &fileProxy{
 		filePath: config.Path,
 		maxBytes: config.MaxResponseBytes,
-		log:      zap.L(),
 	}
 }
 
@@ -44,11 +41,7 @@ func (fp *fileProxy) Scrape(ctx context.Context, values url.Values) ([]*dto.Metr
 
 	// Ensure weird file behavior doesn't leave multiple open processes
 	readCloser := newCancelReadCloser(ctx, metricFile)
-	defer func() {
-		if err := readCloser.Close(); err != nil {
-			fp.log.Error("Error closing file", zap.Error(err))
-		}
-	}()
+	defer func() { _ = readCloser.Close() }() // a read-only file has nothing to flush
 
 	mfs, derr := decodeMetrics(limitReader(readCloser, fp.maxBytes), expfmt.FmtText)
 	if derr != nil {

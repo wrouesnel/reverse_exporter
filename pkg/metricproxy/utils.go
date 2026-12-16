@@ -95,20 +95,14 @@ func handleSerializeMetrics(w http.ResponseWriter, req *http.Request, mfs []*dto
 	defer giveBuf(buf)
 	writer, encoding := decorateWriter(req, buf)
 	enc := expfmt.NewEncoder(writer, contentType)
-	var lastErr error
 	for _, mf := range mfs {
 		if err := enc.Encode(mf); err != nil {
-			lastErr = err
 			http.Error(w, "An error has occurred during metrics encoding:\n\n"+err.Error(), http.StatusInternalServerError)
 			return
 		}
 	}
 	if closer, ok := writer.(io.Closer); ok {
-		closer.Close()
-	}
-	if lastErr != nil && buf.Len() == 0 {
-		http.Error(w, "No metrics encoded, last error:\n\n"+lastErr.Error(), http.StatusInternalServerError)
-		return
+		_ = closer.Close() // flushes gzip into the buffer, which can't fail
 	}
 	header := w.Header()
 	header.Set(contentTypeHeader, string(contentType))
@@ -137,15 +131,8 @@ func decorateWriter(request *http.Request, writer io.Writer) (io.Writer, string)
 }
 
 func getBuf() *bytes.Buffer {
-	buf := bufPool.Get()
-	if buf == nil {
-		return &bytes.Buffer{}
-	}
-	ret, ok := buf.(*bytes.Buffer)
-	if !ok {
-		panic("BUG: did not get *bytes.Buffer from buf")
-	}
-	return ret
+	buf, _ := bufPool.Get().(*bytes.Buffer) // the pool only ever holds *bytes.Buffer
+	return buf
 }
 
 func giveBuf(buf *bytes.Buffer) {

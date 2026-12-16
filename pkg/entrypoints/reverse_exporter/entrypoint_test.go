@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,15 +22,33 @@ import (
 	"github.com/wrouesnel/reverse_exporter/version"
 )
 
+// syncBuffer is a bytes.Buffer safe for concurrent use: parallel tests share the
+// global zap logger, so one test's log buffer can be written by another's exporter.
+type syncBuffer struct {
+	mtx sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.String()
+}
+
 // runEntrypoint invokes the entrypoint as though from the command line and captures its output.
 func runEntrypoint(ctx context.Context, t *testing.T, args ...string) (int, string, string) {
 	t.Helper()
-	stdOut, stdErr := new(bytes.Buffer), new(bytes.Buffer)
+	stdOut, stdErr := new(syncBuffer), new(syncBuffer)
 	exitCode := reverse_exporter.Entrypoint(ctxstdio.Set(ctx, stdOut, stdErr, os.Stdin), args)
 	return exitCode, stdOut.String(), stdErr.String()
 }
 
-// writeFile writes content to name in dir and returns its path.
 func writeFile(t *testing.T, dir string, name string, content string) string {
 	t.Helper()
 	p := filepath.Join(dir, name)
@@ -313,5 +333,96 @@ reverse_exporters:
 				t.Fatalf("exit code %d, want 1", exitCode)
 			}
 		})
+	}
+}
+
+// panickingWriter stands in for a failure inside kong which isn't an exit request.
+type panickingWriter struct{}
+
+type writerPanic struct{}
+
+func (panickingWriter) Write([]byte) (int, error) { panic(writerPanic{}) }
+
+func TestForeignPanicsPropagate(t *testing.T) {
+	t.Parallel()
+	defer func() {
+		if _, ok := recover().(writerPanic); !ok {
+			t.Fatal("Entrypoint swallowed a panic that wasn't kong's exit")
+		}
+	}()
+	ctx := ctxstdio.Set(t.Context(), panickingWriter{}, panickingWriter{}, os.Stdin)
+	reverse_exporter.Entrypoint(ctx, []string{"--help"})
+}
+
+func TestJSONLogFormat(t *testing.T) {
+	t.Parallel()
+	exitCode, _, stdErr := runEntrypoint(t.Context(), t, "--log-format=json", "--config-file", filepath.Join(t.TempDir(), "missing.yml"))
+	// Other parallel tests can log through the global logger into this buffer too,
+	// so look for this run's error line rather than at the start of the output.
+	if exitCode != 1 || !strings.Contains(stdErr, `{"level":"error"`) || !strings.Contains(stdErr, `"msg":"Could not parse configuration file:"`) {
+		t.Fatalf("exit %d, stderr %q", exitCode, stdErr)
+	}
+}
+
+func TestEndpointBuildFailureExitsNonZero(t *testing.T) {
+	t.Parallel()
+	configPath := writeFile(t, t.TempDir(), "config.yml", fmt.Sprintf(`
+web:
+  listen:
+    - tcp://%s
+reverse_exporters:
+- path: /metrics
+  exporters:
+    file:
+    - name: same
+      path: /dev/null
+    - name: same
+      path: /dev/null
+`, freeAddr(t)))
+	exitCode, _, stdErr := runEntrypoint(t.Context(), t, "--config-file", configPath)
+	if exitCode != 1 || !strings.Contains(stdErr, "same exporter name twice") {
+		t.Fatalf("exit %d, stderr %q", exitCode, stdErr)
+	}
+}
+
+// TestSignalStopsExporter sends the test process SIGTERM, which the running
+// exporter catches. It must not run in parallel: every running Entrypoint
+// would catch the signal.
+func TestSignalStopsExporter(t *testing.T) {
+	dir := t.TempDir()
+	addr := freeAddr(t)
+	configPath := writeFile(t, dir, "config.yml", fmt.Sprintf("web:\n  listen:\n    - tcp://%s\nreverse_exporters: []\n", addr))
+
+	type result struct {
+		code   int
+		stdErr string
+	}
+	done := make(chan result, 1)
+	go func() {
+		code, _, stdErr := runEntrypoint(context.Background(), t, "--config-file", configPath)
+		done <- result{code, stdErr}
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if conn, err := net.Dial("tcp", addr); err == nil {
+			_ = conn.Close()
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("exporter never started")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case r := <-done:
+		if r.code != 0 || !strings.Contains(r.stdErr, "Caught signal") {
+			t.Fatalf("exit %d, stderr %q", r.code, r.stdErr)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exporter didn't stop on SIGTERM")
 	}
 }

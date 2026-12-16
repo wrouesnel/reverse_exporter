@@ -1,6 +1,7 @@
 package metricproxy
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -28,7 +29,7 @@ const reverseProxyNameLabel = "exporter_name"
 
 var userAgentHeader = fmt.Sprintf("Prometheus Reverse Exporter/%s", version.Version) //nolint:gochecknoglobals
 
-var bufPool sync.Pool //nolint:gochecknoglobals
+var bufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }} //nolint:gochecknoglobals
 
 // ensure netProxy implements MetricProxy.
 var _ MetricProxy = &netProxy{}

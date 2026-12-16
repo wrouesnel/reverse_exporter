@@ -51,7 +51,6 @@ func (s *FileProxySuite) TestFileProxy(c *C) {
 
 	// Check configuration was created correctly from config.
 	c.Check(fileProxy.filePath, Equals, config.Path, Commentf("filepath doesn't match filename"))
-	c.Check(fileProxy.log, Not(IsNil), Commentf("logger wasn't initialized to a value"))
 
 	// Check we can scrape when file exists
 	ctx := context.Background()

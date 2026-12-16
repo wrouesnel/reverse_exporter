@@ -15,12 +15,9 @@ func TestBasicAuth(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok"))
 	})
-	handler, err := auth.SetupAuthHandler(&config.AuthConfig{
+	handler := auth.SetupAuthHandler(&config.AuthConfig{
 		BasicAuthCredentials: []config.BasicAuthConfig{{Username: "will", Password: "password"}},
 	}, next)
-	if err != nil {
-		t.Fatal(err)
-	}
 
 	cases := []struct {
 		name     string
@@ -49,6 +46,26 @@ func TestBasicAuth(t *testing.T) {
 			}
 			if tc.want == http.StatusUnauthorized && rec.Header().Get("WWW-Authenticate") == "" {
 				t.Fatal("401 without WWW-Authenticate header")
+			}
+		})
+	}
+}
+
+func TestNoAuthPassesThrough(t *testing.T) {
+	t.Parallel()
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTeapot)
+	})
+	for name, cfg := range map[string]*config.AuthConfig{
+		"no auth section":  nil,
+		"empty basic_auth": {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rec := httptest.NewRecorder()
+			auth.SetupAuthHandler(cfg, next).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+			if rec.Code != http.StatusTeapot {
+				t.Fatalf("got %d", rec.Code)
 			}
 		})
 	}

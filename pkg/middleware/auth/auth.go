@@ -19,9 +19,7 @@ var (
 )
 
 // basicValidator generates a basic auth validator function from the supplied map.
-//
-//nolint:unparam
-func basicValidator(userMap map[string]map[string]struct{}) (basic.AuthenticateFunc, error) {
+func basicValidator(userMap map[string]map[string]struct{}) basic.AuthenticateFunc {
 	return func(ctx context.Context, r *http.Request, username, password string) (auth.Info, error) {
 		storedPasswords, ok := userMap[username]
 		if !ok {
@@ -31,7 +29,7 @@ func basicValidator(userMap map[string]map[string]struct{}) (basic.AuthenticateF
 			return auth.NewDefaultUser(username, username, nil, nil), nil
 		}
 		return nil, ErrInvalidCredentials
-	}, nil
+	}
 }
 
 func passthru(next http.Handler) http.HandlerFunc {
@@ -42,17 +40,13 @@ func passthru(next http.Handler) http.HandlerFunc {
 }
 
 // SetupAuthHandler returns a handler which implements the given AuthConfig object.
-func SetupAuthHandler(config *config.AuthConfig, next http.Handler) (http.HandlerFunc, error) {
-	if config == nil {
-		return passthru(next), nil
+// Without credentials configured, requests pass straight through.
+func SetupAuthHandler(config *config.AuthConfig, next http.Handler) http.HandlerFunc {
+	if config == nil || len(config.BasicAuthCredentials) == 0 {
+		return passthru(next)
 	}
 
 	l := zap.L().With(zap.String("subsystem", "auth"))
-
-	if len(config.BasicAuthCredentials) == 0 {
-		return passthru(next), nil
-	}
-
 	l.Info("Configuring basic authentication")
 	authMap := map[string]map[string]struct{}{}
 	for _, credential := range config.BasicAuthCredentials {
@@ -62,12 +56,7 @@ func SetupAuthHandler(config *config.AuthConfig, next http.Handler) (http.Handle
 		authMap[credential.Username][credential.Password] = struct{}{}
 	}
 
-	validator, err := basicValidator(authMap)
-	if err != nil {
-		return nil, errors.Wrap(err, "basic validator configuration failed")
-	}
-
-	strategy := union.New(basic.New(validator))
+	strategy := union.New(basic.New(basicValidator(authMap)))
 
 	return func(w http.ResponseWriter, r *http.Request) {
 		l.Debug("Authentication Middleware")
@@ -87,5 +76,5 @@ func SetupAuthHandler(config *config.AuthConfig, next http.Handler) (http.Handle
 
 		l.Debug("Authentication Success", zap.String("user", user.GetUserName()))
 		next.ServeHTTP(w, r)
-	}, nil
+	}
 }

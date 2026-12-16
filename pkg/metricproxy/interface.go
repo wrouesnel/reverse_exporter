@@ -2,7 +2,6 @@ package metricproxy
 
 import (
 	"context"
-	"fmt"
 	"net/url"
 
 	"github.com/pkg/errors"
@@ -22,7 +21,6 @@ var (
 	ErrNameFieldOverrideAttempted = errors.New("cannot override name field with additional labels")
 	ErrFileProxyScrapeError       = errors.New("file proxy file read failed")
 	ErrNetProxyScrapeError        = errors.New("HTTP proxy failed to read backend")
-	ErrUnknownExporterType        = errors.New("cannot configure unknown exporter type")
 	ErrExporterNameUsedTwice      = errors.New("cannot use the same exporter name twice for one endpoint")
 	ErrInvalidExecInterval        = errors.New("exec_cached exporters need a positive exec_interval")
 )
@@ -35,8 +33,6 @@ type MetricProxy interface {
 
 // NewMetricReverseProxy initializes a new reverse proxy from the given configuration.
 // Scripts its exporters run are stopped when ctx ends.
-//
-//nolint:cyclop
 func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseExporterConfig) (http.Handler, error) {
 	log := zap.L().With(zap.String("path", reverseExporter.Path))
 
@@ -55,39 +51,14 @@ func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseE
 		exporters = &config.ExportersConfig{}
 	}
 
-	// Start adding backends
-	for _, exporter := range exporters.All() {
-		var newExporter MetricProxy
+	proxies, err := newProxies(ctx, exporters)
+	if err != nil {
+		return nil, err
+	}
 
-		baseExporter := exporter.GetBaseExporter()
+	for _, configured := range proxies {
+		baseExporter := configured.base
 		eLog := log.With(zap.String("name", baseExporter.Name))
-
-		//nolint:varnamelen
-		switch e := exporter.(type) {
-		case *config.FileExporterConfig:
-			eLog.Debug("Adding new file reverseExporter proxy")
-			newExporter = newFileProxy(e)
-		case *config.ExecExporterConfig:
-			eLog.Debug("Adding new exec reverseExporter proxy")
-			newExporter = newExecProxy(ctx, e)
-		case *config.ExecCachingExporterConfig:
-			if e.ExecInterval <= 0 {
-				return nil, errors.Wrapf(ErrInvalidExecInterval, "exporter %q", baseExporter.Name)
-			}
-			eLog.Debug("Adding new caching exec reverseExporter proxy")
-			newExporter = newExecCachingProxy(ctx, e)
-		case *config.HTTPExporterConfig:
-			eLog.Debug("Adding new http reverseExporter proxy")
-			newExporter = &netProxy{
-				address:            e.Address,
-				deadline:           time.Duration(e.Timeout),
-				forwardQueryParams: e.ForwardURLParams,
-				maxBytes:           e.MaxResponseBytes,
-			}
-		default:
-			eLog.Error("Unknown proxy configuration item found", zap.String("type", fmt.Sprintf("%T", e)))
-			return nil, ErrUnknownExporterType
-		}
 
 		// Got reverseExporter, now add a rewrite proxy in front of it
 		labels := make(model.LabelSet)
@@ -118,7 +89,7 @@ func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseE
 		// Configure the rewriting proxy shim.
 		rewriteProxy := &rewriteProxy{
 			name:   baseExporter.Name,
-			proxy:  newExporter,
+			proxy:  configured.proxy,
 			labels: labels,
 		}
 
@@ -126,12 +97,44 @@ func NewMetricReverseProxy(ctx context.Context, reverseExporter *config.ReverseE
 		backend.backends = append(backend.backends, rewriteProxy)
 	}
 
-	var err error
-	backend.handler, err = auth.SetupAuthHandler(reverseExporter.Auth, backend.handler)
-	if err != nil {
-		return backend, errors.Wrapf(err, "failed configuring reverseExporter auth: %s",
-			reverseExporter.Path)
-	}
+	backend.handler = auth.SetupAuthHandler(reverseExporter.Auth, backend.handler)
 
 	return backend, nil
+}
+
+// configuredProxy is a backend proxy and the common settings of its exporter.
+type configuredProxy struct {
+	base  config.Exporter
+	proxy MetricProxy
+}
+
+// newProxies creates the backend proxies for an endpoint's exporters, in the
+// order HTTP, file, exec, exec_cached.
+func newProxies(ctx context.Context, exporters *config.ExportersConfig) ([]configuredProxy, error) {
+	// Check everything before starting any exec_cached script.
+	for _, e := range exporters.ExecCachedExporters {
+		if e.ExecInterval <= 0 {
+			return nil, errors.Wrapf(ErrInvalidExecInterval, "exporter %q", e.Name)
+		}
+	}
+
+	proxies := make([]configuredProxy, 0, len(exporters.All()))
+	for _, e := range exporters.HTTPExporters {
+		proxies = append(proxies, configuredProxy{e.Exporter, &netProxy{
+			address:            e.Address,
+			deadline:           time.Duration(e.Timeout),
+			forwardQueryParams: e.ForwardURLParams,
+			maxBytes:           e.MaxResponseBytes,
+		}})
+	}
+	for _, e := range exporters.FileExporters {
+		proxies = append(proxies, configuredProxy{e.Exporter, newFileProxy(e)})
+	}
+	for _, e := range exporters.ExecExporters {
+		proxies = append(proxies, configuredProxy{e.Exporter, newExecProxy(ctx, e)})
+	}
+	for _, e := range exporters.ExecCachedExporters {
+		proxies = append(proxies, configuredProxy{e.Exporter, newExecCachingProxy(ctx, e)})
+	}
+	return proxies, nil
 }

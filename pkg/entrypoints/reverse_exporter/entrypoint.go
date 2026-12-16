@@ -3,9 +3,7 @@ package reverse_exporter //nolint:revive,staticcheck // named for the binary, pe
 
 import (
 	"context"
-	"errors"
-	"fmt"
-	"net"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -30,8 +28,6 @@ import (
 )
 
 // Name is the name of this binary.
-var errRouteConflict = errors.New("route conflicts with another path")
-
 const Name = "reverse_exporter"
 
 // CLIConfig is the command line configuration parsed by kong.
@@ -66,32 +62,16 @@ func Entrypoint(ctx context.Context, args []string) (exitCode int) {
 	var CLI CLIConfig
 	vars := kong.Vars{}
 	vars["version"] = version.Version
-	kongParser, err := kong.New(&CLI,
+	kongParser := kong.Must(&CLI,
 		kong.Name(Name),
 		kong.Writers(ctxstdio.StdOut(ctx), ctxstdio.StdErr(ctx)),
 		kong.Exit(func(code int) { panic(kongExit{code: code}) }),
 		vars)
-	if err != nil {
-		_, _ = fmt.Fprintf(ctxstdio.StdErr(ctx), "Failure while building command line parser: %v\n", err)
-		return 1
-	}
 
-	_, err = kongParser.Parse(args)
+	_, err := kongParser.Parse(args)
 	kongParser.FatalIfErrorf(err)
 
-	// Configure logging
-	logConfig := zap.NewProductionConfig()
-	logConfig.Encoding = CLI.LogFormat
-	var logLevel zapcore.Level
-	if err := logLevel.UnmarshalText([]byte(CLI.LogLevel)); err != nil {
-		panic(err)
-	}
-	logConfig.Level = zap.NewAtomicLevelAt(logLevel)
-
-	log, err := logConfig.Build()
-	if err != nil {
-		panic(err)
-	}
+	log := newLogger(ctxstdio.StdErr(ctx), CLI.LogLevel, CLI.LogFormat)
 
 	// Replace the global logger to enable logging
 	zap.ReplaceGlobals(log)
@@ -122,11 +102,6 @@ func Entrypoint(ctx context.Context, args []string) (exitCode int) {
 }
 
 func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
-	if cfg == nil {
-		l.Error("No config specified - shutting down")
-		return 1
-	}
-
 	apiConfig := apisettings.APISettings{}
 	apiConfig.ContextPath = cfg.Web.ContextPath
 
@@ -152,10 +127,8 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 			return 1
 		}
 
-		if err := addRoute(router, routePath, proxyHandler); err != nil {
-			reLog.Error("Can't serve an exporter at this path", zap.Error(err))
-			return 1
-		}
+		// Config validation rules out paths the router would reject.
+		router.Handler(http.MethodGet, routePath, proxyHandler)
 
 		initializedPaths[routePath] = struct{}{}
 	}
@@ -194,28 +167,33 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 		}
 	}()
 	<-webCtx.Done()
-	// Stop serving: close idle and in-flight connections, then the listeners.
-	if err := server.Close(); err != nil {
-		l.Warn("Error closing HTTP server during shutdown", zap.Error(err))
-	}
-	for _, listener := range listeners {
-		if err := listener.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
-			l.Warn("Error closing listener during shutdown", zap.Error(err))
-		}
-	}
+	// Stop serving: close idle and in-flight connections, then the listeners
+	// (removing unix socket files). Errors closing at shutdown change nothing.
+	_ = server.Close()
+	multihttp.CloseAndCleanUpListeners(listeners)
 
 	l.Info("Exiting")
 	return 0
 }
 
-// addRoute registers handler at path, returning the router's complaint about a
-// path which conflicts with another route instead of panicking.
-func addRoute(router *httprouter.Router, path string, handler http.Handler) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("%w: %v", errRouteConflict, r)
-		}
-	}()
-	router.Handler(http.MethodGet, path, handler)
-	return nil
+// logLevels maps the --log-level values to zap levels.
+var logLevels = map[string]zapcore.Level{ //nolint:gochecknoglobals
+	"debug":   zapcore.DebugLevel,
+	"info":    zapcore.InfoLevel,
+	"warning": zapcore.WarnLevel,
+	"error":   zapcore.ErrorLevel,
+}
+
+// newLogger builds the logger zap.NewProductionConfig would, writing to out.
+// kong has already checked level and format against their enums.
+func newLogger(out io.Writer, level string, format string) *zap.Logger {
+	encoderConfig := zap.NewProductionEncoderConfig()
+	encoder := zapcore.NewConsoleEncoder(encoderConfig)
+	if format == "json" {
+		encoder = zapcore.NewJSONEncoder(encoderConfig)
+	}
+	sink := zapcore.Lock(zapcore.AddSync(out))
+	core := zapcore.NewCore(encoder, sink, zap.NewAtomicLevelAt(logLevels[level]))
+	core = zapcore.NewSamplerWithOptions(core, time.Second, 100, 100) //nolint:mnd // zap's production sampling
+	return zap.New(core, zap.ErrorOutput(sink), zap.AddCaller(), zap.AddStacktrace(zapcore.ErrorLevel))
 }
