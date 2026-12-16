@@ -146,3 +146,34 @@ reverse_exporters:
 	}
 }
 
+// TestListenerFailureExitsNonZero checks that a listener which can't be opened
+// (here, a port already in use) makes the exporter exit 1 rather than 0.
+func TestListenerFailureExitsNonZero(t *testing.T) {
+	t.Parallel()
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+
+	configPath := writeFile(t, t.TempDir(), "config.yml", fmt.Sprintf(`
+web:
+  listen:
+    - tcp://%s
+reverse_exporters: []
+`, busy.Addr().String()))
+
+	done := make(chan int, 1)
+	go func() {
+		exitCode, _, _ := runEntrypoint(context.Background(), t, "--config-file", configPath)
+		done <- exitCode
+	}()
+	select {
+	case exitCode := <-done:
+		if exitCode != 1 {
+			t.Fatalf("exit code: got %d, want 1", exitCode)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("exporter kept running although its listener could not be opened")
+	}
+}

@@ -162,8 +162,12 @@ func run(ctx context.Context, l *zap.Logger, cfg *config.Config) int {
 		return t.String()
 	}), router)
 	if listenerErr != nil {
+		// Listen closes any listeners it opened before failing. Exit non-zero
+		// so supervisors (systemd Restart=on-failure, container restart
+		// policies) see the failure.
 		l.Error("Error setting up listeners", zap.Error(listenerErr))
 		webCancel()
+		return 1
 	}
 
 	// Log errors from the listener
