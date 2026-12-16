@@ -42,6 +42,9 @@ jobs:
           build-mode: manual
           # queries: security-extended,security-and-quality
 
+      - name: Generate code and web assets
+        run: go run mage.go goGenerate web
+
       - name: Build
         run: go build ./...
 

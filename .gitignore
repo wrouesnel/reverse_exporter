@@ -1,8 +1,20 @@
-.idea
-node_modules
-/reverse_exporter
-/bin
-/.bin
-/.coverage
-/release
+# Build output (see the const block at the top of magefile.go)
+/bin/
+/release/
+/.coverage/
 /.cover.out
+/.junit/
+
+# Build tools installed by mage
+/.bin/
+
+# Symlinks to the current platform's binaries made by `go run mage.go binary`.
+# There is one per directory under cmd/ - add an entry for each new binary.
+/reverse_exporter
+
+# Profiling output from --cpu-profile, --mem-profile and SIGUSR1/SIGUSR2
+*.pprof
+*.pprof.*
+*.goroutines.txt.*
+
+.idea
