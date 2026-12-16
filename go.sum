@@ -185,8 +185,8 @@ github.com/wrouesnel/ctxstdio v0.0.0-20260925000958-306c83092f60 h1:X3Kli/meI5xR
 github.com/wrouesnel/ctxstdio v0.0.0-20260925000958-306c83092f60/go.mod h1:OMZ+l1BGZLWO2U/ZMMQEKpMLsGJm7zSMCftWOc0+4w0=
 github.com/wrouesnel/golang-template v0.0.0-20261216133743-cac321fbb67e h1:pirShBxu0A0N8EEucAS1Q/nmpkXRdOb5uZrfROqWr/U=
 github.com/wrouesnel/golang-template v0.0.0-20261216133743-cac321fbb67e/go.mod h1:CCetxyitkCygUPftEyH4GdLLC/7JuYNnptPUqCSEA44=
-github.com/wrouesnel/multihttp v1.1.0 h1:mWmOKabDUpkKoNwq9PVTDlVtQEgrzmXbPEUWk8MXIMU=
-github.com/wrouesnel/multihttp v1.1.0/go.mod h1:KjRm145u3LFz2LvNmMMUJnAWurjO4PZP9NNFpIolMNg=
+github.com/wrouesnel/multihttp v1.1.1 h1:ELhU+J3WDY/VBS6lTABdPKWUiac3MvhqCeSRACgcets=
+github.com/wrouesnel/multihttp v1.1.1/go.mod h1:bjOCkMKFNR36CGF7IwB/zSMeEzNkL7JfJOQ66tBZfOY=
 github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZqKjWU=
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 github.com/zeebo/xxh3 v1.2.1 h1:67W18w/+gLuaatnXntsbCnNXSPlVvsZ3IA1psG2Yea8=
