@@ -3,16 +3,10 @@ package config
 import (
 	"os"
 
-	"reflect"
-
 	"github.com/mitchellh/mapstructure"
 	"github.com/pkg/errors"
 	"go.uber.org/zap"
 	"gopkg.in/yaml.v3"
-)
-
-var (
-	ErrMapStructureDecode = errors.New("MapStructureDecode function failed")
 )
 
 // loadDefaultConfigMap returns the config file which is embedded in the binary
@@ -80,30 +74,13 @@ func configMapMerge(left, right map[string]any) {
 func Decoder(target any, allowUnused bool) (*mapstructure.Decoder, error) {
 	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
 		ErrorUnused: !allowUnused,
-		DecodeHook:  mapstructure.ComposeDecodeHookFunc(MapStructureDecodeHookFunc(), mapstructure.TextUnmarshallerHookFunc()),
+		DecodeHook:  mapstructure.TextUnmarshallerHookFunc(),
 		Result:      target,
 	})
 	if err != nil {
 		return nil, errors.Wrap(err, "Load: BUG - decoder configuration rejected")
 	}
 	return decoder, nil
-}
-
-// LoadAndSanitizeConfig is used purely for displaying the config to users. It removes
-// sensitive keys from the config and provides a reserialized YAML view of it.
-func LoadAndSanitizeConfig(configData []byte) (string, error) {
-	// note: this is a separate decoding, so it's safe to edit this map when sanitizing.
-	configMap, err := loadConfigMap(configData)
-	if err != nil {
-		return "", errors.Wrap(err, "LoadAndSanitizeConfig: failed")
-	}
-
-	sanitized, err := yaml.Marshal(configMap)
-	if err != nil {
-		return "", errors.Wrap(err, "LoadAndSanitizeConfig: YAML reserialization failed")
-	}
-
-	return string(sanitized), nil
 }
 
 // Load loads a configuration file from the supplied bytes.
@@ -171,30 +148,4 @@ func LoadFromFile(filename string) (*Config, error) {
 		return nil, errors.Wrapf(err, "LoadFromFile failed: %s", filename)
 	}
 	return Load(content)
-}
-
-// MapStructureDecoder is detected by MapStructureDecodeHookFunc to allow a type
-// to decode itself.
-type MapStructureDecoder interface {
-	MapStructureDecode(any) error
-}
-
-// MapStructureDecodeHookFunc returns a DecodeHookFunc that applies
-// output to the UnmarshalYAML function, when the target type
-// implements the yaml.Unmarshaller interface.
-func MapStructureDecodeHookFunc() mapstructure.DecodeHookFuncType {
-	return func(
-		f reflect.Type,
-		t reflect.Type,
-		data any) (any, error) {
-		result := reflect.New(t).Interface()
-		unmarshaller, ok := result.(MapStructureDecoder)
-		if !ok {
-			return data, nil
-		}
-		if err := unmarshaller.MapStructureDecode(data); err != nil {
-			return nil, errors.Wrapf(err, "MapStructureDecode function returned error")
-		}
-		return result, nil
-	}
 }

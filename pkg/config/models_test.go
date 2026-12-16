@@ -1,36 +1,29 @@
 package config_test
 
 import (
-	"encoding/base64"
+	"testing"
 
 	"github.com/wrouesnel/reverse_exporter/pkg/config"
-	. "gopkg.in/check.v1"
 )
 
-type ModelsSuite struct{}
+func TestURLText(t *testing.T) {
+	var u config.URL
+	original := "tcps://0.0.0.0:9443?tlscert=/a.crt&tlskey=/a.pem"
+	if err := u.UnmarshalText([]byte(original)); err != nil {
+		t.Fatal(err)
+	}
+	if u.Scheme != "tcps" || u.Host != "0.0.0.0:9443" || u.Query().Get("tlscert") != "/a.crt" {
+		t.Fatalf("parsed %#v", u.URL)
+	}
+	if text, err := u.MarshalText(); err != nil || string(text) != original {
+		t.Fatalf("round trip gave %q, %v", text, err)
+	}
 
-var _ = Suite(&ModelsSuite{})
-
-func (m *ModelsSuite) TestRegexp(c *C) {
-	var regex config.Regexp
-	original := []byte("^This is a regex$")
-	err := regex.UnmarshalText(original)
-	c.Check(err, IsNil)
-
-	recovered, err := regex.MarshalText()
-	c.Check(err, IsNil)
-	c.Check(string(recovered), Equals, string(original))
-}
-
-func (m *ModelsSuite) TestBytes(c *C) {
-	var b config.Bytes
-	// note that this string is *not* escaped in the compiler
-	original := base64.StdEncoding.EncodeToString([]byte("\xee\x86M\x14nZ\x91SqPr\xbb3\x17Q\xf8"))
-	err := b.UnmarshalText([]byte(original))
-	c.Check(err, IsNil)
-	c.Check(len(b), Equals, 16, Commentf("should have exactly 16 bytes got %v", len(b)))
-
-	recovered, err := b.MarshalText()
-	c.Check(err, IsNil)
-	c.Check(string(recovered), Equals, original)
+	var empty config.URL
+	if text, err := empty.MarshalText(); err != nil || len(text) != 0 {
+		t.Fatalf("empty URL marshalled to %q, %v", text, err)
+	}
+	if err := u.UnmarshalText([]byte("tcp://[::1")); err == nil {
+		t.Fatal("malformed URL accepted")
+	}
 }
