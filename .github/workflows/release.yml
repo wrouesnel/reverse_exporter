@@ -5,6 +5,10 @@ on:
     tags:
       - v*
 
+# Jobs get only what they ask for, not the repository's default token permissions.
+permissions:
+  contents: read
+
 jobs:
   integration:
     uses: ./.github/workflows/integration.yml

@@ -9,6 +9,11 @@ name: Build and Test
       - "**"
   # Tag builds run this via release.yml.
   workflow_call:
+
+# Jobs get only what they ask for, not the repository's default token permissions.
+permissions:
+  contents: read
+
 jobs:
   style:
     runs-on: ubuntu-latest

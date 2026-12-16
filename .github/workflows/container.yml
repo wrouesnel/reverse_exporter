@@ -18,8 +18,14 @@ env:
 
 jobs:
   container-build:
-    # workflow_run fires on any completion - only build images from passing builds.
-    if: github.event_name == 'push' || github.event.workflow_run.conclusion == 'success'
+    # workflow_run fires on any completion, including pull request runs (its branches
+    # filter matches a PR's head branch, even from a fork). Only build images from
+    # passing push builds in this repository.
+    if: >-
+      github.event_name == 'push' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
